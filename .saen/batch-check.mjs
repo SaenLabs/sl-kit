@@ -59,7 +59,7 @@ import { failuresEnd, lessOf, parseAnswer, readersFor, readLog, report, sameChec
 import { grantOf, reserveOf } from './broker.mjs'
 import { appendPart, batchState, commandHash, commandsAt, PARTS, partsOf, readBatches,
   SYSTEM as RECORDS_SYSTEM } from './batch-records.mjs'
-import { findMap, isDocument } from './change-map.mjs'
+import { findMap, isDocument } from './change-map.mjs'; import { noMapCount } from './merge-no-map.mjs' // 1.9.8
 import { splitWarnings } from './file-times.mjs'
 import { headState, isTestFile } from './check-records.mjs'
 import { gitEnv, isCommitName, openRepo } from './opt-in.mjs'
@@ -442,6 +442,7 @@ async function runAll(ctx, parts) {
   }
   const took = system.wall() - since
   report(ctx, results)
+  noMapCount(ctx) // 1.9.8: `no map on this machine at <n> story merges of this batch`, from the merge log
   const { targetMinutes } = settings.batchCheck
   const slowest = results.reduce((a, b) => (b.tookMs > a.tookMs ? b : a))
   const waited = minutes(Math.max(0, slowest.tookMs - slowest.ranS * 1000))
@@ -492,7 +493,7 @@ function startedFrom() {
 }
 
 const started = startedFrom()
-if (started === 'file') process.exitCode = await main(process.argv.slice(2))
+if (started === 'file') main(process.argv.slice(2)).then((code) => (process.exitCode = code)) // not awaited: merge-no-map.mjs import()s merge-check.mjs, which imports this file
 else if (started !== null) {
   const how = 'start this script from its file, by its full name, not from a folder, through stdin or with -e'
   process.exitCode = (process.stderr.write(`${NAME}: ${how}\n${USAGE}\n`), 2)

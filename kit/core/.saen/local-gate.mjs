@@ -90,6 +90,7 @@
 // gives full-check.mjs and `broker.mjs run` verify's own checks and record (passFacts, savePass) for a run of theirs.
 // THE PRE-PUSH HOOK'S OWN RUN, with the broker on, is verify in a `final` lease (review-gate.mjs leasedVerify). Each
 // pushed ref that is not light meets the rule first, pass record or not (review-gate.mjs forPush).
+// 1.9.8 (full-run-rule.mjs): its refusal of verify exits 1; an epic branch's push and post-status take its batch check.
 //
 // THE MACHINE-WIDE HOLD. Around every run of commands.verifyPr (verify, and so the pre-push hook's run for a branch
 // that is not light) the gate writes a hold `local gate verify` to holds.jsonl in run-ledger.mjs's state folder, with
@@ -703,6 +704,8 @@ function readRecordBytes(path) {
 
 /** Whether `commit` has a record that counts for `command` (HEAD's verifyPr): { ok: true } or { ok: false, why }. */
 function recordCounts(context, commit, command, judge = null) {
+  const touched = context.review?.touchedPass(context.top, commit)
+  if (touched) return touched
   const folder = recordFolder(context, false)
   const bytes = folder === null ? null : readRecordBytes(join(folder, commit))
   if (bytes === null) return { ok: false, why: 'no pass record' }
@@ -779,6 +782,7 @@ function verify(context) {
   const facts = passFacts(context)
   const { head, command, judge } = facts
   const rule = context.review.forVerify(top, head.commit)
+  if (rule.run !== undefined) return system.err(`${NAME}: verify refused: ${safeText(rule.run)}\n`), 1
   if (rule.refused !== undefined) refuse(rule.refused)
   system.out(`${NAME}: ${safeText(rule.line)}\n`)
   system.out(`${NAME}: running commands.verifyPr for ${head.commit}: ${safeText(command)}\n`)
@@ -1300,9 +1304,9 @@ export async function main(args, system = SYSTEM) {
       }
     }
     const context = openContext(system)
-    if (command === 'verify' || (command === 'hook' && rest[0] === 'pre-push')) {
+    if (command === 'verify' || command === 'post-status' || (command === 'hook' && rest[0] === 'pre-push')) {
       ;[context.holdWriters, context.review] = [await loadHolds(), await import('./review-gate.mjs')]
-      context.inLease = await context.review.inLease(system.env())
+      ;[context.inLease] = [await context.review.inLease(system.env()), await context.review.loadTouched()]
     }
     if (command === 'hook' && rest[0] === 'pre-push') context.sizeCheck = await loadSizeCheck()
     if (command === 'install') return install(context)

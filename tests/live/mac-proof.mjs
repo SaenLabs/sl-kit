@@ -1,18 +1,28 @@
 #!/usr/bin/env node
 /**
- * mac-proof.mjs — the one script a Mac session runs for the kit 1.9.6 proof (Mac rows M1 to M5 of prove.mjs). It needs
- * node 22 or later, git, and (for M5 only) claude on PATH; it installs nothing outside a temporary clone.
+ * mac-proof.mjs — the one script a Mac session runs for the kit's Mac proof rows (prove.mjs m1 to m9). Kit 1.9.6 made
+ * m1 to m5; kit 1.9.8 (Epic 119) adds m6 to m9, the `mac` parts of R11, R12, R14 and R15, and they are the default list
+ * (m1 to m5 run only when named: they make 1.9.6's claims, which 1.9.7 already meets). It needs node 22 or later, git,
+ * and (for M5 only) claude on PATH; it installs nothing outside a temporary clone.
  *
  *   node mac-proof.mjs [--branch <branch or tag>] [--repo <url>] [--out <folder>] [--rows <m1,m2,...>] [--no-m5]
- *                      [--no-units] [--push-to <owner/repo>] [--no-push] [--keep] [--help]
+ *                      [--no-units] [--diagnose <repo folder>] [--push-to <owner/repo>] [--no-push] [--keep] [--help]
  *
- *   1. Checks: macOS, node >= 22, git, claude (only when m5 is among the rows).
+ *   1. Checks: macOS, node >= 22, git, claude (only when m5 is among the rows). With --diagnose <repo folder> (a repo
+ *      of the owner's on this Mac): that repo's `node .saen/process-kit-check.mjs` and `node .saen/hooks.mjs check`,
+ *      run read-only (working folder the repo, a list of arguments, 60 s each), their whole output written to a local
+ *      file `<state dir>/mac-proof/diagnose-<UTC stamp>.txt` (mode 0600; the state dir is SAEN_STATE_DIR, else
+ *      ~/.saen-kit), outside <out>: never in the log tarball and never pushed. The logs get one line only:
+ *      `diagnose: <n> self-check lines, <m> hook lines missing, <k> unreadable repos in the watchman's list; full output
+ *      in <file name>`, <k> the folders of `<state dir>/watchman/repos.json` whose `.saen/process.json` cannot be read
+ *      (Mac feedback A.7: the Mac's failing self-check and missing hooks are seen by the owner, and the names step does
+ *      not refuse the tarball for a home path in that output).
  *   2. Clones --repo (default REPO_URL) at --branch (default BRANCH; a branch or a tag, as `git clone --branch` takes
  *      either) into a new temporary folder, and extracts the BASE_TAG tree beside it (`git archive` piped into `tar -x`)
  *      as the base side.
  *   3. `npm ci --ignore-scripts` in the clone: the macOS-only unit tests run with vitest, a devDependency.
  *   4. The macOS-only unit tests (not with --no-units): the files of tests/kit whose names MAC_UNITS matches.
- *   5. `node tests/live/prove.mjs --rows <rows> --mac-full --out <out>` (head; --rows, default m1 to m5, --no-m5 takes
+ *   5. `node tests/live/prove.mjs --rows <rows> --mac-full --out <out>` (head; --rows, default m6 to m9, --no-m5 takes
  *      m5 out), then the rows of the list but m5 with `--base <the base tree>` (m5 makes no claim on the base; no base
  *      run when none is left). Not wrapped in a broker lease: M2 measures the busy cores of the whole Mac, and the
  *      scenes use temporary state folders of their own.
@@ -24,35 +34,41 @@
  *      no tarball, no push, exit 1.
  *   8. A tarball <out>.tgz beside <out>, its path printed. Only with --push-to <owner/repo>: `gh repo view` must say the
  *      target is PRIVATE (else one line, no push); then the fresh repo (no history, no code: the log folder and the
- *      tarball only) is committed and pushed as `proof/kit-1.9.6-mac-<UTC stamp>`. gh missing or not signed in, or a
+ *      tarball only) is committed and pushed as `proof/kit-<KIT>-mac-<UTC stamp>`. gh missing or not signed in, or a
  *      failed push: one line, the tarball stays; not an error of the run.
- *   9. One screen: each row's head and base result, the units, the tarball, the pushed branch.
+ *   9. One screen: each row's head and base result, the units, the tarball, the pushed branch, the commit run and the
+ *      tarball's sha256 (the release's proof table names both).
  *
  * Every program runs from a list of arguments, never a shell. Exit: 0 when the units pass, every head row PASS and every
  * base row FAIL; 1 otherwise; 2 bad arguments or a missing tool.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 export const REPO_URL = 'https://github.com/SaenLabs/sl-kit.git'
-export const BRANCH = 'feature/epic-117-kit-1.9.6'
-export const BASE_TAG = 'v1.9.5'
+export const KIT = '1.9.8'
+export const BRANCH = 'feature/epic-119-kit-1.9.8'
+export const BASE_TAG = 'v1.9.7'
 export const MAC_UNITS = /^process-kit-[a-z0-9-]*(mac|launchd|soft)[a-z0-9-]*\.test\.mjs$/
-export const MAC_ROWS = Object.freeze(['m1', 'm2', 'm3', 'm4', 'm5'])
+/** Every Mac row; ids stay one digit (prove.mjs rowIds reads `m\d`), so m9 is the last one. */
+export const MAC_ROWS = Object.freeze(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9'])
+/** The rows of a run with no --rows: kit 1.9.8's own (m1 to m5 only when named). */
+export const DEFAULT_ROWS = Object.freeze(['m6', 'm7', 'm8', 'm9'])
 const TARGET = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/
-const USAGE = 'usage: node tests/live/mac-proof.mjs [--branch <branch or tag>] [--repo <url>] [--out <folder>] [--rows <m1,m2,...>] [--no-m5] [--no-units] [--push-to <owner/repo>] [--no-push] [--keep] [--help]'
+const USAGE = 'usage: node tests/live/mac-proof.mjs [--branch <branch or tag>] [--repo <url>] [--out <folder>] [--rows <m1,m2,...>] [--no-m5] [--no-units] [--diagnose <repo folder>] [--push-to <owner/repo>] [--no-push] [--keep] [--help]'
 
 /** The UTC stamp of a date: 20261218T101500Z. */
 export const stamp = (date = new Date()) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 
-/** The command line: { repo, branch, out, m5, rows, units, pushTo, keep, help }; throws on a bad one. `rows` is the list
- * of Mac rows to run (default m1 to m5; --no-m5 takes m5 out of any list). */
+/** The command line: { repo, branch, out, m5, rows, units, diagnose, pushTo, keep, help }; throws on a bad one. `rows`
+ * is the list of Mac rows to run (default m6 to m9; --no-m5 takes m5 out of any list); `diagnose` a repo folder or null. */
 export function argsOf(argv, now = new Date()) {
-  const asked = { repo: REPO_URL, branch: BRANCH, out: resolve(`mac-proof-logs-${stamp(now)}`), m5: true, rows: [...MAC_ROWS], units: true, pushTo: null, keep: false, help: false }
+  const asked = { repo: REPO_URL, branch: BRANCH, out: resolve(`mac-proof-logs-${stamp(now)}`), m5: true, rows: [...DEFAULT_ROWS], units: true, diagnose: null, pushTo: null, keep: false, help: false }
   for (let at = 0; at < argv.length; at += 1) {
     const [option, value] = [argv[at], argv[at + 1]]
     const flag = { '--no-m5': ['m5', false], '--no-units': ['units', false], '--no-push': ['pushTo', null], '--keep': ['keep', true], '--help': ['help', true], '-h': ['help', true] }[option]
@@ -63,6 +79,7 @@ export function argsOf(argv, now = new Date()) {
     else if (option === '--branch' && /^[A-Za-z0-9._/-]{1,200}$/.test(value) && !value.includes('..') && !value.startsWith('-')) asked.branch = value
     else if (option === '--out') asked.out = resolve(value)
     else if (option === '--push-to' && TARGET.test(value)) asked.pushTo = value
+    else if (option === '--diagnose') asked.diagnose = resolve(value)
     else if (option === '--rows' && value.split(',').every((id) => MAC_ROWS.includes(id))) asked.rows = MAC_ROWS.filter((id) => value.split(',').includes(id))
     else throw new Error(`unknown or bad option ${option}`)
   }
@@ -193,6 +210,41 @@ export function runSync(file, args, { cwd, env } = {}) {
   const ran = spawnSync(file, args, { cwd, env, encoding: 'utf8', timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024 })
   return { status: ran.status, out: ran.stdout ?? '', err: ran.stderr ?? '', missing: ran.error?.code === 'ENOENT' }
 }
+/** The kit's state folder on this machine: SAEN_STATE_DIR when it is an absolute path, else <home>/.saen-kit. */
+export const stateDirOf = (env = process.env, home = homedir()) => (typeof env.SAEN_STATE_DIR === 'string' && env.SAEN_STATE_DIR.startsWith('/') ? env.SAEN_STATE_DIR : join(home, '.saen-kit'))
+/** The folders of the watchman's repos list (`<state>/watchman/repos.json`, name -> [folders]) whose .saen/process.json
+ * cannot be read: { listed, unreadable } (both 0 when there is no list). */
+export function unreadableRepos(stateDir) {
+  let list
+  try { list = JSON.parse(readFileSync(join(stateDir, 'watchman', 'repos.json'), 'utf8')) } catch { return { listed: 0, unreadable: 0 } }
+  const folders = [...new Set(Object.values(list ?? {}).flat().filter((one) => typeof one === 'string'))]
+  const unreadable = folders.filter((folder) => { try { readFileSync(join(folder, '.saen', 'process.json')); return false } catch { return true } })
+  return { listed: folders.length, unreadable: unreadable.length }
+}
+/** The lines of hooks.mjs check that report a missing entry: its `hooks: <n> missing` total, else its `missing` lines. */
+const hookMissing = (text) => Number(/^hooks: (\d+) missing/m.exec(text)?.[1] ?? String(text).split('\n').filter((line) => /^hooks: missing /.test(line)).length)
+/**
+ * --diagnose: the repo's self-check and hooks check, read-only (working folder the repo, a list of arguments), their
+ * whole output in `<stateDir>/mac-proof/diagnose-<stamp>.txt` (mode 0600), which must lie outside `out`. ->
+ * { line, file }: `line` is the one line the logs get (the file's name only, never its folder); throws when the file
+ * would lie inside `out`.
+ */
+export function diagnose(repo, { stateDir = stateDirOf(), out, run = runSync, now = new Date() } = {}) {
+  const folder = join(stateDir, 'mac-proof')
+  const file = join(folder, `diagnose-${stamp(now)}.txt`)
+  if (out && (file === out || file.startsWith(`${resolve(out)}/`))) throw new Error('the diagnose file would lie inside the log folder')
+  const self = run(process.execPath, ['.saen/process-kit-check.mjs'], { cwd: repo })
+  const hooks = run(process.execPath, ['.saen/hooks.mjs', 'check'], { cwd: repo })
+  const selfText = `${self.out}${self.err}`
+  const hooksText = `${hooks.out}${hooks.err}`
+  const repos = unreadableRepos(stateDir)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  writeFileSync(file, [`# mac-proof --diagnose, ${now.toISOString()}`, `# repo: ${repo}`, '', `## node .saen/process-kit-check.mjs (exit ${self.status})`, selfText.trimEnd(),
+    '', `## node .saen/hooks.mjs check (exit ${hooks.status})`, hooksText.trimEnd(), '', `## the watchman's repos list: ${repos.listed} folders, ${repos.unreadable} whose .saen/process.json cannot be read`, ''].join('\n'), { mode: 0o600 })
+  chmodSync(file, 0o600)
+  const lines = selfText.split('\n').filter((line) => line.trim() !== '').length
+  return { file, line: `diagnose: ${lines} self-check lines, ${hookMissing(hooksText)} hook lines missing, ${repos.unreadable} unreadable repos in the watchman's list; full output in ${basename(file)}` }
+}
 /** Whether `target` (owner/repo) is a PRIVATE repository, by `gh repo view`: { ok, why }. */
 export function privateTarget(target, run = runSync) {
   if (!TARGET.test(String(target ?? ''))) return { ok: false, why: `--push-to ${target} is not owner/repo` }
@@ -220,7 +272,7 @@ export function pushProof({ dir, tarball, target, branch, run = runSync }) {
   const privacy = privateTarget(target, run)
   if (!privacy.ok) return { pushed: false, why: privacy.why }
   copyFileSync(tarball, join(dir, basename(tarball)))
-  const steps = [['add', '-A'], ['-c', 'user.name=mac-proof', '-c', 'user.email=mac-proof@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `proof: kit 1.9.6 on macOS, ${branch.split('-').at(-1)}`],
+  const steps = [['add', '-A'], ['-c', 'user.name=mac-proof', '-c', 'user.email=mac-proof@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `proof: kit ${KIT} on macOS, ${branch.split('-').at(-1)}`],
     ['push', `https://github.com/${target}.git`, `HEAD:refs/heads/${branch}`]]
   for (const args of steps) {
     const ran = run('git', ['-C', dir, ...args])
@@ -237,7 +289,7 @@ export function rowsSaid(text) {
 /** The one-screen summary lines. */
 export function summaryLines({ rows, head, base, units, tarball, pushed }) {
   const cut = (text) => (text.length > 70 ? `${text.slice(0, 67)}...` : text)
-  return ['', '== kit 1.9.6 Mac proof ==', 'row  head             base', ...rows.map((id) => {
+  return ['', `== kit ${KIT} Mac proof ==`, 'row  head             base', ...rows.map((id) => {
     const [h, b] = [head.get(id), base.get(id)]
     return `${id.padEnd(4)} ${(h?.word ?? 'not run').padEnd(16)} ${b?.word ?? (id === 'm5' ? 'no claim' : 'not run')}${h && h.word !== 'PASS' ? `  head: ${cut(h.figures)}` : ''}`
   }), `macOS unit tests: ${units}`, `tarball: ${tarball ?? 'not written'}`, `push: ${pushed}`]
@@ -280,6 +332,14 @@ async function main(argv) {
   log.path = join(asked.out, 'mac-proof.log')
   say(`macOS ${runSync('/usr/bin/sw_vers', ['-productVersion']).out.trim()}, node ${process.version}, ${gitV.out.trim()}${claude ? `, claude ${claude.out.trim()}` : ', M5 left out'}`)
   say(`repo ${asked.repo}, branch ${asked.branch}, base ${BASE_TAG}, logs in ${asked.out}`)
+  if (asked.diagnose !== null) {
+    if (!existsSync(join(asked.diagnose, '.saen', 'process-kit-check.mjs'))) say(`diagnose: ${basename(asked.diagnose)} has no .saen/process-kit-check.mjs: not run`)
+    else {
+      const got = diagnose(asked.diagnose, { out: asked.out })
+      say(got.line) // the one line the logs get
+      process.stdout.write(`the diagnose output (this Mac only; not in the logs, never pushed): ${got.file}\n`)
+    }
+  }
 
   step('2. clone and the base tree')
   const top = realpathSync(mkdtempSync(join(tmpdir(), 'kit-mac-proof-')))
@@ -315,7 +375,7 @@ async function main(argv) {
     const baseRows = baseRowsOf(rows) // m5 makes no claim on the base
     const baseRun = baseRows.length === 0 ? { status: 0, out: '' } : await stream(process.execPath, [prove, '--rows', baseRows.join(','), '--mac-full', '--base', baseRoot, '--out', asked.out], { cwd: clone })
     const [headRows, baseRowsSaid] = [rowsSaid(headRun.out), rowsSaid(baseRun.out)]
-    writeFileSync(join(asked.out, 'README.md'), [`# kit 1.9.6 Mac proof, ${stamp()}`, '', `Head ${head} (${asked.branch}); base ${BASE_TAG}.`, '', '## Commands', '',
+    writeFileSync(join(asked.out, 'README.md'), [`# kit ${KIT} Mac proof, ${stamp()}`, '', `Head ${head} (${asked.branch}); base ${BASE_TAG}.`, '', '## Commands', '',
       `- node tests/live/prove.mjs --rows ${rows.join(',')} --mac-full --out <out>`, `- node tests/live/prove.mjs --rows ${baseRows.join(',')} --mac-full --base <the ${BASE_TAG} tree> --out <out>`,
       `- vitest run ${files.join(' ')}`, '', '## Results', '', `- macOS unit tests: ${unitsSaid}`,
       ...rows.map((id) => `- ${id}: head ${headRows.get(id)?.word ?? 'not run'} ${headRows.get(id)?.figures ?? ''}; base ${baseRowsSaid.get(id)?.word ?? (id === 'm5' ? 'no claim' : 'not run')} ${baseRowsSaid.get(id)?.figures ?? ''}`), ''].join('\n'))
@@ -336,13 +396,15 @@ async function main(argv) {
     step('8. the tarball, and the push when asked')
     const tarball = `${asked.out}.tgz`
     const tarred = runSync('tar', ['-czf', tarball, '-C', dirname(asked.out), basename(asked.out)])
-    say(tarred.status === 0 ? `tarball: ${tarball}` : `tar failed: ${tarred.err.trim()}`)
-    const branch = `proof/kit-1.9.6-mac-${stamp()}`
+    const sha = tarred.status === 0 ? createHash('sha256').update(readFileSync(tarball)).digest('hex') : null
+    say(tarred.status === 0 ? `tarball: ${tarball}\ntarball sha256: ${sha}` : `tar failed: ${tarred.err.trim()}`)
+    const branch = `proof/kit-${KIT}-mac-${stamp()}`
     const pushed = asked.pushTo === null ? 'not asked (--push-to <owner/repo> pushes to a PRIVATE repository you name)'
       : tarred.status !== 0 ? 'no tarball: nothing pushed' : pushProof({ dir: proof, tarball, target: asked.pushTo, branch }).why
     say(pushed)
 
     const lines = summaryLines({ rows, head: headRows, base: baseRowsSaid, units: unitsSaid, tarball: tarred.status === 0 ? tarball : null, pushed })
+    lines.push(`commit run: ${head} (${asked.branch}); tarball sha256: ${sha ?? 'none'}`)
     lines.push('', 'The real watcher is NOT installed by this proof (M1 used a test label and removed it);',
       'run `node .saen/watchman.mjs install` in a repo to install it for real. A launchd-started node may not read repos',
       'under ~/Documents, ~/Desktop or ~/Downloads (macOS privacy): keep repos elsewhere or give node that access.')

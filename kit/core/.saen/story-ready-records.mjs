@@ -41,8 +41,10 @@
 //   - A store that cannot be read (a link, another user's file): `story-ready: check records cannot be read: <why>`.
 //   - TOKEN LINE (kit 1.8.4). The token hook is set up when `.saen/agent-runs.mjs` is in the top folder and hooks.mjs
 //     missingHooks lists no SubagentStop entry of agent-runs.mjs. Then the story needs a line of its epic's token log,
-//     docs/epics/<folder>/_evidence/agent-runs.jsonl (in the top folder, and in the epic's worktree or the main one:
-//     session-roles.mjs epicTree, where the hook of the lead's session writes), read as release-report.mjs reads it (a
+//     docs/epics/<folder>/_evidence/agent-runs.jsonl (kit 1.9.8: first in the epic's worktree, or the main one, as
+//     session-roles.mjs epicTree finds it (THE EPIC TREE there), where the hook of the lead's session writes, then in
+//     the top folder; READY names each file it read, the top folder's as docs/epics/..., another by its full path,
+//     joined by " or "), read as release-report.mjs reads it (a
 //     regular file of at most 5 MiB in a real `_evidence` folder, never a link; a line over 64 KiB or of another shape
 //     is skipped), with `story` its id and `stage` `build`: a hook line (it holds agentId), or a hand-written line
 //     (date, story, stage, model, tokens, minutes, kind, note) whose note is not empty, which READY names:
@@ -50,7 +52,8 @@
 //     line: <id> has no build line in <log>; the token hook wrote none (see its stderr line), add it by hand with a
 //     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
 //     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding. Kit 1.8.5: when
-//     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it fails one line
+//     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens; kit 1.9.8: in that epic tree, else the
+//     top folder, so a story worktree gets no file); when it fails one line
 //     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is. Kit 1.9.5: a READY
 //     drive.mjs runs (story-ready.mjs's `--driven <epic folder>` argument, read from the command line only, naming the
 //     story's own epic folder; no environment variable), when the state folder's drive register (sessions.mjs
@@ -102,8 +105,8 @@ const MAX_LOG = 5 * 1024 * 1024
 const MAX_LOG_LINE = 64 * 1024
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 const HOOK_KEYS = ['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens',
-  'cacheRead', 'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories']
-const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories']
+  'cacheRead', 'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories', 'models', 'modelsMore'] // models: kit 1.9.8 (119.18)
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories', 'models', 'modelsMore']
 const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
 
 /** check-records.mjs's system (git, state folder, repo id) and the record reader. Tests pass their own. */
@@ -374,11 +377,11 @@ function tokenFindings(top, folder, id, system, driven = null) {
     return notChecked('the token hook is not set up')
   }
   const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
-  const made = folder === null || String((system.env ?? process.env).SAEN_DRIVE_SESSION ?? '') !== '' ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5); never inside a driver's session, which would write the log into its worktree (1.9.5)
-  const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
-  const trees = [top]
   const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)
-  if (typeof other === 'string' && attemptReal(other) !== null && !trees.includes(attemptReal(other))) trees.push(attemptReal(other))
+  const trees = [...new Set([typeof other === 'string' ? attemptReal(other) : null, top])].filter((tree) => tree !== null)
+  const made = folder === null || String((system.env ?? process.env).SAEN_DRIVE_SESSION ?? '') !== '' ? null : system.collect?.(trees[0], folder) // the collector first (kit 1.8.5), into the epic tree, never a story worktree (1.9.8); never inside a driver's session, which would write the log into its worktree (1.9.5)
+  const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
+  const named = (tree) => (tree === top ? log : show(join(tree, log))) // the file read (kit 1.9.8, 119.12)
   let hand = null
   for (const tree of folder === null ? [] : trees) {
     const evidence = lstatSync(join(tree, 'docs', 'epics', folder, TOKEN_LOG[0]), { throwIfNoEntry: false })
@@ -389,12 +392,13 @@ function tokenFindings(top, folder, id, system, driven = null) {
       const kind = buildLine(bytes.subarray(start, end), id)
       start = end + 1
       if (kind === 'hook') return { lines: [], notes: said }
-      if (kind === 'hand' && hand === null) hand = n
+      if (kind === 'hand' && hand === null) hand = `${named(tree)} line ${n}`
     }
   }
-  if (hand !== null) return { lines: [], notes: [...said, `${NAME}: the token line of ${id} is hand-written, with a note (${log} line ${hand})`] }
+  if (hand !== null) return { lines: [], notes: [...said, `${NAME}: the token line of ${id} is hand-written, with a note (${hand})`] }
   const add = 'the token hook wrote none (see its stderr line), add it by hand with a note'
-  return { lines: [`${NAME}: no token line: ${id} has no build line in ${log}; ${add}`], notes: said }
+  const read = folder === null ? log : trees.map(named).join(' or ')
+  return { lines: [`${NAME}: no token line: ${id} has no build line in ${read}; ${add}`], notes: said }
 }
 
 /**

@@ -99,7 +99,7 @@ describe('DW-1 check', () => {
     expect(await main(['check'], s)).toBe(1)
     expect(missingLines(s.lines)).toEqual(HOOKS.map((row) =>
       [row.event, row.matcher ?? '(none)', row.script, row.file === 'user' ? USER_FILE : REPO_FILE]))
-    expect(missingLines(s.lines)).toHaveLength(16)
+    expect(missingLines(s.lines)).toHaveLength(17) // 1.9.8 (119.18): the session notice's SessionStart row
   })
   it('every entry present: `hooks: all entries present`, exit 0', async () => {
     const w = world()
@@ -125,7 +125,7 @@ describe('DW-1 check', () => {
     const old = process.env.HOME
     process.env.HOME = fake
     try {
-      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(16)
+      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(17)
     } finally {
       process.env.HOME = old
     }
@@ -158,6 +158,7 @@ describe('DW-2 one list, read by hooks.mjs; missingHooks', () => {
       { event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', script: 'agent-lock.mjs', file: USER_FILE },
       ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => ({ event, matcher: '*', script: 'agent-lock-launch.mjs', file: USER_FILE })),
       { event: 'ConfigChange', matcher: 'user_settings|project_settings|local_settings', script: 'agent-lock-launch.mjs', file: USER_FILE },
+      { event: 'SessionStart', matcher: 'startup|resume', script: 'agent-lock-launch.mjs', file: USER_FILE }, // 1.9.8: the notice
     ])
   })
   it('settings that cannot be read give { why }', () => {
@@ -307,7 +308,7 @@ describe('DW-6 refusals: exit 1, nothing written', () => {
     put(w.repoFile, '{\n  // a comment\n  "model": "x"\n}\n')
     const s = await refused(w, {}, /is not plain JSON/)
     expect(s.lines).toContain(`hooks: add these entries to ${w.repoFile} by hand, under "hooks":`)
-    expect(s.lines).toContain(`  PostToolUse: ${JSON.stringify(entryOf(HOOKS.at(-1)))}`)
+    expect(s.lines).toContain(`  PostToolUse: ${JSON.stringify(entryOf(HOOKS.find((row) => row.script === 'brief-warning.mjs')))}`)
     expect(s.asked).toBe(0)
   })
   it('a settings file that is not an object', async () => {
@@ -443,7 +444,7 @@ describe('the watch\'s launcher (the P8 fix of 1.9.7)', () => {
     put(w.userFile, { hooks: { PreToolUse: [entryOf(lockRow), old], PostToolUse: [old], PostToolUseFailure: [old] } })
     const s = sys(w)
     expect(await main(['check'], s)).toBe(1)
-    expect(missingLines(s.lines).map((one) => [one[0], one[2]])).toEqual([['PreToolUse', 'agent-lock-launch.mjs'], ['PostToolUse', 'agent-lock-launch.mjs'], ['PostToolUseFailure', 'agent-lock-launch.mjs'], ['ConfigChange', 'agent-lock-launch.mjs']])
+    expect(missingLines(s.lines).map((one) => [one[0], one[2]])).toEqual([['PreToolUse', 'agent-lock-launch.mjs'], ['PostToolUse', 'agent-lock-launch.mjs'], ['PostToolUseFailure', 'agent-lock-launch.mjs'], ['ConfigChange', 'agent-lock-launch.mjs'], ['SessionStart', 'agent-lock-launch.mjs']])
     expect(await main(['add'], sys(w))).toBe(0)
     expect(json(w.userFile).hooks).toEqual(entries(rowsOf('user')))
     expect(JSON.stringify(json(w.userFile))).not.toContain('agent-lock.mjs\\" watch')
@@ -480,5 +481,69 @@ describe('the user-level watch entries in a repo on an older kit (final review H
     // the lock's own entry is unchanged: it never needed the watch
     const own = HOOKS.find((row) => row.script === 'agent-lock.mjs' && row.args === undefined)
     expect(entryOf(own).hooks[0].command).not.toContain('lock-sync.mjs')
+  })
+})
+
+describe('story 119.18 DW-2: the session notice row (user-level SessionStart, the launcher with notice)', () => {
+  const RULES = join(__dirname, '..', '..', 'kit', 'core', '.saen', 'watchman-rules.mjs')
+  const ROW_FILE = join(__dirname, '..', '..', 'kit', 'core', '.saen', 'session-notice-row.mjs')
+  const notice = () => HOOKS.find((row) => row.event === 'SessionStart' && row.script === 'agent-lock-launch.mjs')
+  /** The notice entry's command, run as Claude Code runs it: `sh -c`, the hook input on stdin, a fixture home. */
+  const runNotice = (cwd, home) => spawnSync('sh', ['-c', entryOf(notice()).hooks[0].command], {
+    cwd, env: { PATH: process.env.PATH, HOME: home, SAEN_STATE_DIR: process.env.SAEN_STATE_DIR }, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd }), encoding: 'utf8', timeout: 20_000,
+  })
+
+  it('HOOKS takes the row of session-notice-row.mjs: matcher startup|resume, the user file, the command ending `notice 2>/dev/null || exit 0`', async () => {
+    const { NOTICE_ROWS } = await import(pathToFileURL(ROW_FILE).href)
+    expect(NOTICE_ROWS).toHaveLength(1)
+    expect(notice()).toBe(NOTICE_ROWS[0])
+    expect(notice()).toMatchObject({ matcher: 'startup|resume', layer: 'guard', file: 'user', timeout: 10 })
+    const command = entryOf(notice()).hooks[0].command
+    expect(command.endsWith('agent-lock-launch.mjs" notice 2>/dev/null || exit 0')).toBe(true)
+    expect(command).toContain('"${SAEN_STATE_DIR:-$HOME/.saen-kit}/guard/.saen/agent-lock-launch.mjs"') // the state folder's copy, never the repo's
+    expect(command).not.toContain('exec ') // the shell keeps the last word on the exit
+    expect(entryOf(notice()).hooks[0]).not.toHaveProperty('onFailure')
+    const text = readFileSync(RULES, 'utf8')
+    expect(text.match(/session-notice-row\.mjs'/g)).toHaveLength(1) // one import
+    expect(text.match(/\.\.\.NOTICE_ROWS/g)).toHaveLength(1) // one spread
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40960)
+  })
+
+  it('check names the row while it is missing; add adds it beside the watch entries; then all present', async () => {
+    const w = world(['agent-lock', 'agent-lock-launch'])
+    put(w.userFile, { hooks: entries(rowsOf('user').filter((row) => row !== notice())) })
+    const s = sys(w)
+    expect(await main(['check'], s)).toBe(1)
+    expect(s.lines).toContain('hooks: missing SessionStart, matcher startup|resume, .saen/agent-lock-launch.mjs, in ~/.claude/settings.json')
+    expect(missingLines(s.lines)).toHaveLength(1)
+    expect(await main(['add'], sys(w))).toBe(0)
+    expect(json(w.userFile).hooks.SessionStart).toEqual([entryOf(notice())])
+    const after = sys(w)
+    expect(await main(['check'], after)).toBe(0)
+    expect(after.lines).toEqual(['hooks: all entries present'])
+  })
+
+  it('the entry runs the state folder\'s launcher: the notice in the home folder, nothing in a kit repo; exit 0 both', () => {
+    installLauncher()
+    const home = temp('kit-hooks-notice-home-')
+    const inHome = runNotice(home, home)
+    expect([inHome.status, inHome.stderr]).toEqual([0, ''])
+    expect(inHome.stdout).toMatch(/^process kit: not loaded here \(.+ has no \.saen\/process\.json up its tree\): no guards, no sl- agents, no token log; open the session in the epic's worktree\n$/)
+    const w = world()
+    const inRepo = runNotice(w.repo, home)
+    expect([inRepo.status, inRepo.stdout, inRepo.stderr]).toEqual([0, '', ''])
+  })
+
+  it('B-8: a 1.9.7 launcher copy in the state folder (it answers notice with "bad arguments", exit 2): the session starts, nothing printed', () => {
+    mkdirSync(join(launcherAt(), '..'), { recursive: true, mode: 0o700 })
+    // the 1.9.7 launcher's answer to a mode it does not know (its main: fail('bad arguments'), exit 2)
+    writeFileSync(launcherAt(), "process.stderr.write('agent-lock: the launcher of the judge-file watch failed (bad arguments); the call is refused\\n', () => process.exit(2))\n", { mode: 0o600 })
+    const home = temp('kit-hooks-notice-old-')
+    const ran = runNotice(home, home)
+    expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, '', ''])
+    // no launcher copy at all: the same
+    rmSync(launcherAt())
+    const none = runNotice(home, home)
+    expect([none.status, none.stdout, none.stderr]).toEqual([0, '', ''])
   })
 })

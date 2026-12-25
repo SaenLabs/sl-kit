@@ -80,7 +80,7 @@ const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next me
   force: 'force pushes are not allowed on any branch. The owner can run one in their own terminal.',
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
-  kill: 'stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern also matches other sessions. An alert is not permission to stop a process: stop only what you started.',
+  kill: 'stop processes by PID or port: node .saen/stop-server.mjs <port>, kill <pid> or pkill -P <pid>. A name or pattern also matches other sessions. An alert is not permission to stop a process: stop only what you started.',
   tmux: 'the default tmux server holds every session on this computer. End only your own: tmux -L <your socket> kill-server.',
   redefine: 'a program this guard checks must not be redefined as a function or an alias.',
   shell: 'the text given to a shell cannot be read. Run the command directly.',
@@ -575,7 +575,7 @@ function noteSettingsName(name, budget) {
   if (GIT_SETTINGS_NAME.test(name)) budget.settingsName = true
 }
 
-const LSOF_PORT = /^(tcp)?:\d{1,5}$/
+const LSOF_PORT = /^(tcp)?:\d{1,5}$/, KILL_LISTEN = /^kill[ \t]+\$\(lsof[ \t]+-tiTCP:([1-9]\d{0,4})[ \t]+-sTCP:LISTEN\)$/ // 1.9.8 (119.19): the one listener form, alone; judged as `lsof -ti :<port> | xargs kill`, and refused on a port the machine file protects
 function isLsofCommand(cmd) {
   const v = cmd.words.map((w) => w.value)
   return v.length === 3 && v[0] === 'lsof' && v[1] === '-ti' && LSOF_PORT.test(v[2]) && cmd.words.every(isLiteral) && !cmd.redirects.length
@@ -1637,11 +1637,11 @@ function checkPayload(bytes) {
   if (typeof command !== 'string' || !command.trim() || Buffer.byteLength(command) > MAX_COMMAND) refuse('payload')
   if (/[^\P{Cc}\t\n]/u.test(command)) refuse('payload')
   const budget = { work: 0, settingsName: false, git: false, flag: false }
-  reader = readerText(command); softly(() => checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' }))
+  killPort = Number(KILL_LISTEN.exec(command.trim())?.[1] ?? 0); if (killPort > 65535) refuse('kill'); else if (!killPort) { reader = readerText(command); softly(() => checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' })) }
   if ((budget.settingsName || budget.flag) && budget.git) refuse('hooks')
   return command
 }
-let reader = false // READERS: the command only reads, so softly() drops an `unreadable` refusal and the next check runs
+let reader = false, killPort = 0 // READERS: the command only reads, so softly() drops an `unreadable` refusal and the next check runs; killPort: KILL_LISTEN's port (119.19)
 const drop = (error) => { if (!reader || error?.key !== 'unreadable' || !(error instanceof Refusal)) throw error; guardName = 'command-guard' }
 function softly(check) { try { const done = check(); return done instanceof Promise ? done.catch(drop) : done } catch (error) { drop(error) } }
 
@@ -1679,12 +1679,12 @@ if (!process.commandGuardLibrary) {
     let text
     let before
     try {
-      const command = checkPayload(Buffer.concat(chunks))
+      const command = checkPayload(Buffer.concat(chunks)), P = killPort ? await (await approvalsHelper())?.kitModule('./prod-guard.mjs') : null, machine = P?.machineOf(); if (killPort && (!P || P.unsure(machine) || P.isProtectedPort(killPort, machine))) refuse('kill') // 119.19 DW-9: prod-guard.mjs, as check-gate.mjs is loaded
       await softly(() => checkPair(command, hookInput))
       if (command !== undefined) await softly(() => checkBroker(command))
       if (command !== undefined) await softly(() => checkEpicPr(command))
       await softly(() => checkApprovals(command, hookInput))
-      await softly(() => checkGates(command, hookInput))
+      await softly(() => checkGates(command, hookInput)); const W = await approvalsHelper(), G = (await W?.kitModule('./checklist-guard.mjs')) ?? (W && (await kitLock().catch((e) => nullIfMissing(e, 'process-kit.lock.json')))?.default?.files?.['.saen/checklist-guard.mjs'] ? refuse('internal') : null), found = await G?.guardWrites({ command, input: hookInput, logs: await logsHelper(W), parser, helper: W }); if (found) throw new Refusal(found.key, found.text) // 1.9.8 (119.5): checklist-guard.mjs guardWrites
     } catch (error) {
       reason = error instanceof Refusal ? error.key : 'internal'
       text = error instanceof Refusal ? error.text : undefined

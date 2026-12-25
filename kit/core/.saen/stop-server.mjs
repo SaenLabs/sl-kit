@@ -13,7 +13,8 @@
 //                                       number 1 to 65535, no listener, a listener of another user, no work tree here,
 //                                       a port in standingServices of this work tree or of any repo the watchman knows
 //                                       (<state>/watchman/repos.json), settings that cannot be read (this work tree's,
-//                                       a known repo's at every folder of it that exists, or that list), a process list
+//                                       a known repo's at every folder of it that exists, or that list; a folder under
+//                                       the temp folder that is gone or unreadable is left out: TEMP-FOLDER REPOS), a process list
 //                                       that cannot be read, a Claude program (named `claude`, or an executable under a
 //                                       `claude/versions/` folder), an ancestor of any live Claude program, a listener
 //                                       with a terminal no live Claude program holds (a person's server), a container
@@ -28,13 +29,14 @@
 //
 // FOR TESTS. Importing this file runs nothing; the system argument of main is for tests.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import process from 'node:process'
-import { basename, join, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { processTable, guarded, standingOf } from './attention.mjs'
 import { isProtectedPort, isProtectedProcess, machineOf, protectedPid, unsure } from './prod-guard.mjs'
-import { identity, openState, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { identity, openState, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 
 export const SYSTEM = Object.freeze({
@@ -75,18 +77,30 @@ export const SYSTEM = Object.freeze({
   identity: (pid) => identity(pid),
   /** The state folder (run-ledger.mjs: SAEN_STATE_DIR, else ~/.saen-kit). */
   stateDir: () => process.env.SAEN_STATE_DIR,
-  /** { ports, unread }: standingServices of this work tree and of every repo the watchman knows. */
+  /** { ports, unread, left, folderOf, list }: standingServices of this work tree and of every repo the watchman knows
+   * (TEMP-FOLDER REPOS below: `left` is how many folders were left out; folderOf(label) a known repo's folder). */
   standing: (tree, system) => {
     const folders = new Map([['this work tree', [tree]]])
     const state = openState({ ...LEDGER_SYSTEM, stateDir: system.stateDir }).path
     const path = join(state, 'watchman', 'repos.json')
+    const read = (at) => readCommitSettings('HEAD', at)
+    let left = 0
+    const named = new Map()
     if (existsSync(path)) {
       let seen
       try { seen = JSON.parse(readFileSync(path, 'utf8')) } catch { return { ports: new Set(), unread: ['the watchman\'s list of repos'] } }
       if (seen === null || typeof seen !== 'object' || Array.isArray(seen)) return { ports: new Set(), unread: ['the watchman\'s list of repos'] }
-      for (const [repo, paths] of Object.entries(seen)) folders.set(`repo ${repo}`, [paths].flat())
+      for (const [repo, paths] of Object.entries(seen)) {
+        const kept = [paths].flat().filter((at) => {
+          const out = typeof at === 'string' && underTemp(at) && (lstatSync(at, { throwIfNoEntry: false }) === undefined || read(at)?.ok !== true)
+          if (out) left++
+          return !out
+        })
+        folders.set(`repo ${repo}`, kept)
+        named.set(`repo ${repo}`, kept.find((at) => typeof at === 'string' && existsSync(at)))
+      }
     }
-    return standingOf(folders, (at) => readCommitSettings('HEAD', at), existsSync)
+    return { ...standingOf(folders, read, existsSync), left, folderOf: (label) => named.get(label), list: path }
   },
   uid: process.getuid?.(), pid: process.pid,
   kill: (pid) => process.kill(pid, 'SIGTERM'),
@@ -95,6 +109,27 @@ export const SYSTEM = Object.freeze({
 
 const clean = (text) => text.replace(/[^A-Za-z0-9._ -]/g, '?')
 const inside = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
+const real = (path) => { try { return realpathSync(path) } catch { return null } }
+
+// TEMP-FOLDER REPOS (1.9.8, story 119.19; A2-M22). A folder of the watchman's list of repos whose real path is under
+// the temp folder (os.tmpdir()'s real path, /tmp, /private/tmp or /private/var/folders), and which is gone or whose
+// settings cannot be read, is left out (a test's repo left behind), with one note line naming how many. A temp-folder
+// repo whose settings read counts as in 1.9.7 (its standing ports too). Any other folder whose settings cannot be read
+// still refuses, naming the folder and the fix.
+/** The real path of `path`, or of its deepest folder that exists with the rest as written (for a folder that is gone). */
+function realUp(path) {
+  for (let head = path, tail = []; ; tail.unshift(basename(head)), head = dirname(head)) {
+    const found = real(head)
+    if (found !== null) return join(found, ...tail)
+    if (dirname(head) === head) return resolve(path)
+  }
+}
+/** True when the real path of `path` is under a temp folder (TEMP-FOLDER REPOS). */
+export function underTemp(path) {
+  const roots = [real(tmpdir()), '/tmp', '/private/tmp', '/private/var/folders'].filter(Boolean).flatMap((root) => [root, real(root)]).filter(Boolean)
+  const at = realUp(resolve(path))
+  return roots.some((root) => inside(at, root))
+}
 const CARRIERS = /^(?:rootless(?:kit|port)|docker|containerd|slirp4netns|pasta|passt|vpnkit|conmon|podman|gvproxy|ssh|autossh|cloudflared|ngrok|com\.docker|kubectl)/
 
 /** This process and every ancestor of it. */
@@ -129,6 +164,9 @@ export function main(args, system = SYSTEM) {
   if (tree === null) return no('not inside a git work tree: nothing stopped')
   let standing
   try { standing = system.standing(tree, system) } catch { standing = { unread: ['the state folder'] } }
+  if (standing?.left > 0) system.out(`stop-server: note: ${standing.left} folder(s) under the temp folder in the watchman's list of repos left out (gone, or their settings cannot be read)\n`)
+  const known = standing?.unread?.[0] === undefined ? undefined : standing.folderOf?.(standing.unread[0]) // a repo of the watchman's list
+  if (standing?.ports instanceof Set && known !== undefined) return no(`the settings of ${clean(String(standing.unread[0])).slice(0, 120)} at ${safeText(known).slice(0, 300)} cannot be read: restore its .saen/process.json, or remove the folder from ${safeText(String(standing.list)).slice(0, 300)}; nothing stopped`)
   if (!(standing?.ports instanceof Set) || standing.unread?.length > 0) return no(`the settings of ${clean(String(standing?.unread?.[0] ?? 'this work tree')).slice(0, 120)} cannot be read: nothing stopped`)
   if (standing.ports.has(port)) return no(`port ${port} is a standing service: nothing stopped`)
   const machine = machineOf(system) // PROD (118.12): prod-guard.mjs's machine file

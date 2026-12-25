@@ -29,6 +29,10 @@
 // checks; one line says whether it was saved, and why not (a tree that was not clean, another folder than the top).
 // With review-gate.mjs missing or not loadable, that run is refused (exit 2) on an epic's integration branch (fail
 // closed, gateAbsent); elsewhere one line says there is no review rule.
+// 1.9.8 (story 119.4, H6, M14): that run also meets full-run-rule.mjs planRun, loaded by name (missing: refused, exit 2):
+// under the 1.9.8 rules a commit that is neither a default ref's tip nor a release start commit is refused (exit 2); a
+// fullCheck.only command (the full browser walk, journeys, phone runs) is refused outside a full check as before, so
+// those run only inside full-check.mjs, whose start meets the same rule.
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -147,6 +151,17 @@ export function gateAbsent(argv, system) {
     'commands.verifyPr is refused; put the kit file back (saenlabs-kit process sync)'
 }
 
+/** full-run-rule.mjs planRun for HEAD of the working folder's repo (a run of its commands.verifyPr), loaded by name;
+ * not there or not loadable: { refused } (fail closed). A promise. */
+async function fullRun(system) {
+  const rule = await LOG.optional('full-run-rule.mjs', system)
+  if (rule === null) return { refused: 'full-run-rule.mjs is missing beside broker.mjs or cannot be loaded, so the full-run rule cannot be judged: commands.verifyPr is refused; put the kit file back (saenlabs-kit process sync)' }
+  const opened = attempt(() => openRepo(system.cwd()))
+  if (opened?.ok !== true) return null
+  const head = rule.SYSTEM.git(opened.top, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  return rule.planRun({ top: opened.top, commit: head.status === 0 ? head.stdout.trim() : '', system: { stateDir: system.stateDir, wall: system.wall } })
+}
+
 /** The command's run, with the review rule first and the pass record after when it is HEAD's commands.verifyPr
  * (review-gate.mjs forBroker). It is loaded by name, as broker-soft.mjs, only for a `bash -c <text>` command, so no other
  * run reads more and the watchman's copy of the broker stays its own graph; not there: one line, no rule. */
@@ -159,7 +174,9 @@ export async function run(asked, system, h) {
   if (bash && gate === null) system.err(`${NAME}: review-gate.mjs is not beside broker.mjs: no review rule\n`)
   const verifyPr = gate === null ? null : await gate.forBroker(asked.command, system)
   if (verifyPr?.refused !== undefined) throw new h.Refused(2, verifyPr.refused)
-  if (verifyPr !== null) system.err(`${NAME}: ${safeText(verifyPr.line)}\n`)
+  const full = verifyPr === null ? null : await fullRun(system) // 1.9.8: the full-run rule
+  if (full?.refused !== undefined) throw new h.Refused(2, full.refused)
+  if (verifyPr !== null) system.err(`${NAME}: ${safeText(full?.line ? `${full.line}; ${verifyPr.line}` : verifyPr.line)}\n`)
   const code = await (asked.record ? captured(asked, system, h) : go(asked, system, h))
   const said = verifyPr?.after(code) ?? null
   if (said !== null) system.err(`${NAME}: ${safeText(said)}\n`)
@@ -255,7 +272,9 @@ async function go(asked, system, h) {
   if (missing !== null) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   const only = await FULL.refusal(asked.command, outer === null ? null : env.SAEN_LEASE, system) // fullCheck.only
   if (only !== null) throw new Refused(2, only)
-  const size = outer === null ? BUILDER.check(asked, system, () => folder(system, true).state) : null // a builder's own checks (112.26)
+  const quotes = outer === null && asked.why !== undefined ? await LOG.optional('full-run-rule.mjs', system) : null // R22: an owner-named --why
+  const judged = quotes?.useOwnerWhy ? { ...system, ownerWhy: (facts) => quotes.useOwnerWhy(facts, { stateDir: system.stateDir, wall: system.wall, ...(system.home ? { home: system.home } : {}) }) } : system
+  const size = outer === null ? BUILDER.check(asked, judged, () => folder(system, true).state) : null // a builder's own checks (112.26)
   if (size !== null) throw new Refused(2, size)
   if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
     const block = asked.ports === 'block' ? Math.max(1, PORTS.portsOf(outer).length) : asked.ports // a block inside: the outer lease's

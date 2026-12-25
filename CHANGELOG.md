@@ -4,6 +4,204 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.8
+
+The full run, the full browser walk, journeys and phone runs now happen once, at release, and every epic must register
+what that release run has to verify, in a checklist only a command can write; the plan the owner approves must be tight
+and design-attacked before the Ready question can be asked, and a story changed after Ready goes back to the owner; the
+slips seen while building 1.9.7 and the items the product sessions and a Mac reported are fixed. Each promise has a live
+scene (rows 26 to 41 of `node tests/live/prove.mjs --list`, and the Mac rows m6 to m9 of `tests/live/mac-proof.mjs`),
+run on a 64-CPU Linux machine and on a Mac against this version and against the 1.9.7 tarball (the table below). Each
+fails on 1.9.7.
+
+The incidents behind it: a fail-before probe hung for 35 minutes, and the hand stop that ended it was recorded as
+"failed on the base" (1 false proof in 12 files); a fix pass added new code on untrusted input and was never reviewed,
+and a High was found only because the owner asked; fix stories that set a limit got no design attack, and 3 of 5 code
+stories of one epic carried a wrong number; a builder subagent whose working folder was reset to the epic tree was
+refused the judge file its own story owns (about 16 minutes and a relaunch); READY read the token log of the main
+worktree, not the epic's (4 of 4 fix stories); the builder-limit refusal asked for an owner ruling, which led a builder
+to invent one; while 1.9.7 was built, builders wrote kit source with `sed -i`, a `wip` commit was pushed, tests could
+write the real home's state, and CI test groups ran close to their time limits. On a Mac: about 15 new worktrees each
+failed their first test run on missing packages (5 to 15 minutes each); the wrong Python made a whole run exit 1 with
+every test green (three 40-minute runs read by hand); a missing check map was logged as a failure at 12 of 12 merges;
+a shared stack lacked 18 of 40 migrations, and another failed to start 3 times; a session opened where the kit was not
+loaded ran with no guards; the owner was told the watchman was not running when it had run 572 times; an approval
+recorded on one machine was not found on the other; zsh changed an unquoted `{file}`; both written ways to stop a
+server failed; the token hook left an untracked log file in about ten story worktrees, which made them dirty, and three
+reviews asked for on Fable ran partly on another model.
+
+Added:
+
+- The release checklist (`release-checks.mjs add | correct | status | start | tick | close`). Each epic has one
+  chained file, `docs/releases/checks/next/<epic folder>.md`, and the release has `next/_release.md`; rows are written
+  only through the command, each ending with a hash of the row before it plus its own text. `add` (only on the epic's
+  integration branch) records what changed, how to verify it (`route:`, `flow:`, `screen:`, `device:` or `manual:`
+  items), the paths it covers and the evidence kind; `add --none "<reason>"` (10 to 300 characters) says there is
+  nothing to check. A wrong entry gets a `correct` row, never a delete; once on a default ref it may only add items.
+  The release runs in the order start, release run, tick, close: `start` refuses a file whose chain broke or whose rows
+  changed; route, flow, screen and device entries are ticked by a passing release-run record, a manual entry by an
+  owner quote newer than the `start` row, each judged by ancestry, not by clock; `close` refuses while an entry is open
+  or an epic merged since the last close owes a check, and moves the files to `docs/releases/checks/<v>/`.
+- The epic PR gate. Under the 1.9.8 rules `check-gate.mjs pr` and `release-report.mjs check` refuse an epic that
+  registered no release check, or whose entries do not cover every changed code path (`releaseChecks.routeMap` maps
+  paths to routes, flows, screens and devices; an entry's `--paths` covers files directly), or whose last batch check
+  is not green on the PR's code. The epic PR no longer asks for a full run; the checks a merge owed move to `close`.
+- The full run at release (`full-run-rule.mjs`). A full run needs no ruling only on a default ref's tip or a release
+  start commit; any other commit needs `--owner-ruling "<quote>"`: an owner answer or typed message of this repo's
+  sessions, 12 to 300 characters, after the epic's Ready message, within 24 hours, holding `full run`, used once (a
+  `ruling` line in the review store). `full-check.mjs start`, `broker.mjs run` of the verifyPr text, `local-gate.mjs
+  verify` and `nightly.mjs run` all ask it. The release run is a `release` lease with a release review
+  (`review-record.mjs start --kind release --version <v>`), refuses `--no-review` and leaves a `release-run` record.
+  The driver's final gate runs a batch check on the final commit and a `register` step before the PR, not a full run.
+- The checklist and the push are guarded (guard layer, `checklist-guard.mjs`, `scripted-writes.mjs`,
+  `push-rules.mjs`). A Write, Edit or Bash text that writes under `docs/releases/checks/` is refused (the release
+  report and handoffs elsewhere in `docs/releases/` stay writable); in a story worktree a Bash text that writes a file
+  under `guard.editToolOnly` (`.saen/**` when not set) is refused, naming the Edit and Write tools; a push of an epic's
+  integration branch, or of a release branch other than the default branch, that carries a commit whose subject starts
+  `wip`, `fixup!`, `squash!` or `amend!` is refused. No override passes the first two; only the owner's own passes
+  the third.
+- The watchman's release rules (`watchman-release.mjs`): `epic-no-entries`, `full-outside-release`, `release-open` (a
+  version tagged while its checklist is not closed), `checklist-hand-edit` and `approval-carried`, each reported once.
+- The main run on the repo's timing (`main-run.mjs`, setting `mainRun`): `"off"`, a time window with a load limit, or
+  after the machine has been idle; once per commit, as a `nightly` broker lease, refused off a default ref; a red run's
+  report names the epics merged since the last green run (`## Merged since the last green run`).
+- A tight plan before Ready (`plan-spec.mjs`, `plan-gate.mjs`). Under the 1.9.8 rules the guard refuses the "Ready to
+  implement?" question, and `approvals.mjs` voids a Ready record, until every story has Goal, Tasks, Done When (each
+  item naming its evidence: a test, a screenshot, a log line, a live row or a manual check), Files, Model and Risk
+  lines, with no vague word, a risky story (by its Risk line or by a `riskyPaths` match) has a break-it list of at least
+  3 items, and one done `design-attack` review, attested by a Fable-tier agent run in the token log, covers the plan's
+  hash. A README, STATUS.md or HANDOFF.md commit leaves the hash as it was; any other plan change needs a new attack.
+  The way out when the gate itself fails: an owner message within the hour holding `ask ready anyway` and the epic.
+- A change after Ready goes back to the owner (guard layer, `approvals-story-edit.mjs`). A commit that adds, changes or
+  removes a line of an approved story's Done When, Files, Risk, Model or Break-it list, or of BATCHES.md's contracts or
+  limits tables, is refused, and the epic is not approved until the owner answers again; ticks and evidence lines pass.
+  The PR report lists each such change with the answer that approved it.
+- Fail-before's time limit (`fail-before-limit.mjs`, setting `failBefore.fileMinutes`, 10 when not set): each probe runs
+  in its own process group, gets SIGTERM at the limit and SIGKILL 10 s later; a probe that hit the limit or was stopped
+  by any signal is `not proven`, never `failed`. A run that runs no file ends with `fail-before: ran no file: <why>`,
+  and a test command with no `{file}` left in it names zsh's redirection and says to quote it as `'{file}'`.
+- Tests cannot write the real home: a setup file loaded in every test process (and in node children, through
+  `NODE_OPTIONS`) points `HOME`, `XDG_CONFIG_HOME` and `SAEN_STATE_DIR` at a temp folder and refuses, with `EACCES`, a
+  write under the real `~/.saen-kit`, `~/.claude` or `~/.config/saen-kit`; on CI those folders are compared before and
+  after the run. Each CI test group fails its job past 60% of the job's time limit, and each release job's limit is at
+  least the matching CI job's.
+- A worktree set up before a check (`worktree-setup.mjs run`, settings `checks.worktreeReady` and `tools.python`). The
+  command runs the default branch's `commands.worktreeSetup` and records it in the worktree's git folder; with
+  `checks.worktreeReady: true`, a batch check, full check or builder test run in a worktree never set up, or whose
+  package files changed since, stops at once with that command, and a Python outside `.python-version` or
+  `requires-python` stops it when `tools.python` is set. In every repo a check's first line names the Node and the
+  Python it uses (`tools: node ..., python ...`).
+- Platform skips and known failures (`.saen/skips-by-platform.json`, read from the default refs only): a skip or a known
+  failure listed for one platform is allowed there and named with its platform. A story merge on a machine with no
+  saved check map says `no map on this machine`, owes its browser checks to the batch check, exits 0 and leaves no
+  failure row.
+- Fresh test stacks (`stack-fresh.mjs`, setting `commands.stackFresh`): where the default branch sets it, the command is
+  asked before a stack is handed out (60 s limit); a stale stack is reset or held back, and with no fresh stack and no
+  room the take is refused once. A stack whose start failed is refused once with its last output lines and not started
+  again for 30 minutes. `broker.mjs status` shows each stack's last answer and any rest.
+- The session notice: after `node .saen/hooks.mjs add` on a machine, a session opened where the kit is not loaded (the
+  home folder, a copy with no kit) gets one line saying so and to open the session in the epic's worktree.
+- `watchman.mjs status` starts with `watchman: alive: last pass ..., next in about ...` or `watchman: NOT alive: <why>`,
+  on Linux and on macOS.
+- Carried approvals (`approvals-carry.mjs write | accept`). An approval whose session log is on another machine counts,
+  for an epic under the 1.9.8 rules, through a chained file committed with the epic
+  (`_evidence/approvals-carried.jsonl`, written only by `write` on the machine that holds the owner's message), once
+  the owner runs `accept` on the reading machine in a terminal outside Claude and types `yes`. A plan change after the
+  approval voids it. Each run that counts one prints `carried from another machine`.
+- One re-review of a fix pass (`rereview-gate.mjs`, review kind `fix-review`). Under the 1.9.8 rules, when the fixes
+  after the final or security review add lines in untrusted-input paths (`riskyPaths["untrusted input"]`, or a story
+  whose Risk line names untrusted input), the epic PR and each push of the integration branch are refused until one
+  Fable `fix-review` of only those lines is done; its findings are fixed once and not reviewed again. With no such
+  path set it prints `re-review: off (no untrusted-input paths set)`. The release report counts, per epic, the carried
+  approvals and the fix-review fix lines not reviewed.
+
+Changed:
+
+- The token line of a subagent goes to the epic tree's `_evidence/agent-runs.jsonl` (or the repo's git common folder),
+  never into the worktree the agent stopped in, so the token hook no longer leaves an untracked file that makes a story
+  worktree dirty, and READY's token collector writes nothing there either; the line lists every model the agent ran on
+  (`models`, at most 8), so a review that switched model part way can be seen. Under the 1.9.8 rules a final, security
+  or fix-review whose agent ran partly below its kind's tier does not count. READY finds the token log in the epic
+  tree, which is found from the integration-branch pattern on the default branch's committed settings.
+- The agent lock lets a builder subagent whose working folder was reset to the epic tree write the judge file its own
+  story owns (the story found from its brief); the story's Files are read as committed on the integration branch.
+- The builder-limit refusal asks for `--why "<reason>"` (10 to 300 characters), never for an owner ruling; any reason
+  passes and is logged, and the release end list counts them; a `--why` that names the owner passes only with a real
+  owner quote, used once.
+- Under the 1.9.8 rules a story added after Ready that sets a limit or accepts a numbered risk is not READY until a
+  design attack covers it.
+- An overlap in a batch whose stories are all merged no longer fails the batch plan check (`BUILT <batch>: ...`).
+- A lease label may hold parentheses. `stop-server.mjs` leaves out a gone or unreadable repo under the temp folder; the
+  guard takes `kill $(lsof -tiTCP:<port> -sTCP:LISTEN)` alone, as it takes the `lsof | xargs kill` form. A refusal for
+  a missing key word in the owner's answer names the words that count.
+- Every 1.9.8 rule applies to an epic only when `rules198` says it is under them (its Ready answer and merge base after
+  the default branch's 1.9.8 adopt commit), so epics approved under 1.9.7 finish under 1.9.7. The new settings are read
+  from the default branch's committed `.saen/process.json` only (`docs/workflow/settings-release.md`).
+- The docs and skills state the 1.9.8 rules: one design attack on every epic's plan, which is the plan review; the full
+  run at release; the release checklist; the one re-review; `'{file}'` quoted; a new page for working on two machines.
+
+Known limits:
+
+- Carried approvals are a mistake guard, not a security boundary: they count only after the owner runs
+  `approvals-carry.mjs accept` in a terminal outside Claude and types `yes`, but an agent that can run a terminal
+  outside Claude can type it too. Each run prints `carried`, the release report counts them and the watchman reports
+  each one.
+- The checklist chain and the guard are mistake guards, not security boundaries: the chain holds no secret, so a hand
+  edit is found by `status`, `start`, `close` and the watchman rather than made impossible, and a script file can get
+  past a text check.
+- Kit 1.9.7 readers see the new review-store lines (`ruling`) and check-record lines (`release-run`) as broken lines.
+- Broker lease labels stay within 64 characters: `<run id> rel <v> rv <8 hex>` for a release run,
+  `<run id> rv <8 hex> ruling <8 hex>` for a ruled run, `<run id> no-review ruling <8 hex>` and
+  `<run id> ruling <8 hex>`; the run id is cut from its end to fit.
+- The worktree-setup and Python refusals apply only with `checks.worktreeReady: true` on the default refs. Every
+  worktree with no setup record counts as never set up, so set it only after every linked worktree has run
+  `node .saen/worktree-setup.mjs run` once. An older kit calls the new settings unknown: set them once every worktree
+  has 1.9.8. The session notice exists on a machine only after the owner runs `node .saen/hooks.mjs add` there.
+- The main run's idle rule divides the load by the CPUs its process may use, so a tick started inside a broker lease
+  judges the load against that lease's CPUs, not the machine's.
+- Not in this release:
+  - a write the lock allows because the story owns the file, by the brief route, is not logged as `via: lock`;
+  - `watchman-review.mjs` has no review-kind filter, so an open design attack may be flagged when an epic full run
+    starts;
+  - the story-edit guard judges the staged and the work-tree copies each on its own, so an unrelated staged story edit
+    can be refused;
+  - a write target that cannot be known, beside an interpreter running a script file, is refused only when the text
+    holds `$`, backticks, `xargs` or `cd`;
+  - the idle main-run timer runs `git fetch` every 10 minutes, and reads the broker settings at HEAD of the timer's
+    checkout;
+  - the integration-branch push refusal for a missing fix-review uses the owner-only key `wip-push`, so the owner's own
+    override passes the push; the PR gate still refuses until the fix-review is recorded;
+  - the test setup leaves one `kit-test-home-*` folder per test worker in the temp folder when the worker is ended.
+
+Proof (rows 26 to 41 of `tests/live/prove.mjs`, R1 to R16 of the release plan; R9's test-setup and CI parts run against
+the v1.9.7 git tree, since the tarball holds neither; m6 to m9 on a Mac through `tests/live/mac-proof.mjs`):
+
+| Row | Promise | 1.9.8 | 1.9.7 |
+|---|---|---|---|
+| R1 | The release checklist | PASS: two epics' entries; start, ticked by a release-run record and an owner quote, closed into `1.0.0/`; a hand edit makes `status` exit 1; tick before start refused | FAIL: both epics merge and a full run starts on main with nothing registered and nothing refused |
+| R2 | The epic PR gate and the full run | PASS: `pr` refused with no entry and with a missing route, passed with a covering entry and no full run; a full run off a default tip refused, started with a ruling (`<run> rv <8 hex> ruling <8 hex>`), the same quote again refused | FAIL: `pr` asks for a full run and names no entry; both full runs start with no ruling |
+| R3 | The full run at release | PASS: a `release` lease `<run> rel 1.0.0 rv <8 hex>` and a release-run record; `--no-review` refused | FAIL: class `final`, no review, no record; `--no-review` starts |
+| R4 | The checklist is locked | PASS: 6 of 6 checklist writes refused (3 with an override); `add` and a release-notes Write pass | FAIL: 6 of 6 let through, the file changed |
+| R5 | The watchman and the main run | PASS: 4 incidents, one per rule, then none; a `nightly` lease, a second tick skips, a red report names both epics | FAIL: 0 incidents; no run starts with `mainRun` set; the red report names no epic |
+| R6 | A tight spec before Ready | PASS: the Ready question refused naming all four gaps; the fixed plan passes the spec part | FAIL: the question passes, nothing printed |
+| R7 | The design attack before Ready | PASS: refused with no attack; passes after a Fable-attested attack; the README commit passes; a Done When edit refused | FAIL: the question passes, the Ready record counts and a builder starts with no attack |
+| R8 | A change after Ready goes back to the owner | PASS: an added Done When line refused; a changed Files line makes the code commit and READY not approved; a new attack and answer lift both; ticks pass | FAIL: both changes pass and READY says approved |
+| R9 | The lessons of 1.9.7 | PASS: `sed -i` of `.saen/broker.mjs` and a `wip` push refused; the test gets `EACCES`; a group past 60% exits 1 | FAIL: `broker.mjs` changed, the `wip` commit on origin, the state folder written, the group exits 0 |
+| R10 | The product inputs | PASS: the probe stopped at 1.0 min, `not proven (limit)`; SIGTERM `not proven`; no owner ruling asked, an owner-named `--why` refused; the judge-file write allowed; the epic tree's token log read | FAIL: the probe still runs at 5 min; the refusal asks for an owner ruling and takes the `--why`; the write refused; `no token line` |
+| R11 | A worktree set up before a check | PASS: refused in 0.1 s naming `worktree-setup.mjs run`, then green with a clean tree; Python 3.99 refused naming the Python found | FAIL: the units start and fail on the missing package; 3.99 runs |
+| R12 | Checks exit zero across machines | PASS: a listed skip allowed naming the platform, an unlisted one refused; the known failure passes; the no-map merge exits 0 with no failure row; `BUILT 1` | FAIL: the skip refused, the known failure fails, the merge exits 3 with a failure row, `CLASH` exit 1 |
+| R13 | Stacks checked fresh | PASS: stack 1 reset before it is handed out; stack 2's failed start refused once with its line and rested, stack 3 taken; the fresh answer shown; the label accepted | FAIL: stack 1 handed out stale; stack 2 started again; the label refused |
+| R14 | The session notice, the alive line and the token line | PASS: the notice in the home only; `alive` at 4 min, `NOT alive` at 45; the story worktree clean; `models` in the epic log; READY finds the line | FAIL: no notice, no alive line, the worktree dirty, no line in the epic tree |
+| R15 | Two machines and shells | PASS: a carried approval counts only after `accept` typed in a terminal; refused under `CLAUDECODE` and after a quote edit; `ran no file`; the zsh argv refused naming `'{file}'`; stop-server stops; the kill form taken | FAIL: the owner's words not found; no `ran no file`; stop-server stops nothing; the kill form refused |
+| R16 | A fix pass is re-reviewed | PASS: `pr` refused with `re-review: 3 new lines` after the final review; a fix-review partly on Sonnet refused, on Fable done and `pr` passes; one more line refused; a second start with no ruling refused | FAIL: `pr` exits 0 with the 3 new lines never reviewed |
+| m6 | R11 on the Mac: the Python first on PATH | PASS: <ROW-m6-HEAD> | FAIL: <ROW-m6-BASE> |
+| m7 | R12 on the Mac: platform skips, no map | PASS: <ROW-m7-HEAD> | FAIL: <ROW-m7-BASE> |
+| m8 | R14 on the Mac: the watchman alive, the notice | PASS: <ROW-m8-HEAD> | FAIL: <ROW-m8-BASE> |
+| m9 | R15 on the Mac: zsh, stop-server, a carried approval | PASS: <ROW-m9-HEAD> | FAIL: <ROW-m9-BASE> |
+
+Tarball (`npm pack` of this tree): `saenlabs-kit-1.9.8.tgz`, sha256
+`d29ccdab26323b996415b993d4b526de641cb06ee1aa159758c6d4200337350a`, 248 files.
+
 ## 1.9.7
 
 The final review now comes before the full check, and the tools enforce that order; full checks waste less of the

@@ -38,7 +38,7 @@
 // A changed browser check file (under e2e/, journeys/ or browser/) goes to the checks, never to commands.unitAll.
 // The two labels above are refused through broker.mjs --record (check-records.mjs).
 //
-// Exit codes: readers: 0 every set passed; 1 red, refused or not merged; 2 bad arguments; 3 not checked (owed).
+// Exit codes: readers: 0 every set passed, or only the browser part is owed with no map here (merge-no-map.mjs); 1 red, refused or not merged; 2 bad arguments; 3 not checked (owed).
 //             clear: 0 clear; 1 a story blocks; 2 bad arguments.
 //             clean: 0, also when the worktree is in use and so is kept; 2 bad arguments.
 // The kept worktree's own functions are in merge-story.mjs. Exports: SYSTEM, selectReaders, findMerge, integrationRef, main.
@@ -57,7 +57,7 @@ import { machineCpus } from './broker-caps.mjs'
 import { reserveOf, snapshot } from './broker.mjs'
 import { findMap } from './change-map.mjs'
 import { append, headState, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { claim, drop, keptTree, moved, removeTree, setUp } from './merge-story.mjs' // the kept worktree
+import { claim, drop, keptTree, moved, removeTree, setUp } from './merge-story.mjs'; import { noMapOwed, noMapStep } from './merge-no-map.mjs'
 import { gitEnv, openRepo } from './opt-in.mjs'
 import { appendOwed, OWED_ALL, readOwed, shardsOf } from './owed.mjs'
 import { logOverride, SYSTEM as LOG_SYSTEM } from './require-lease.mjs'
@@ -213,9 +213,9 @@ export async function selectReaders(top, base, head, routes, system = SYSTEM) {
   const units = [...new Set([...affected, ...tests])].filter((path) => !BROWSER_DIR.test(path)).sort()
 
   const browser = commands.checksForChange !== null && commands.runChecks !== null
-  let [checks, rest, unheld, routed] = [[], null, code, []]
+  let [checks, rest, unheld, routed, found] = [[], null, code, [], {}]
   if (browser && changed.some((path) => !isMarkdown(path))) {
-    const map = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, own)
+    const map = (found = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, own))
     ;({ names: checks, rest } = namedChecks({ top, base, commands, map, env: gitEnv() }))
     if (map.dir !== undefined) unheld = code.filter((path) => !held(map.dir, path))
     if (unheld.length > 0) routed = checksForScreens(top, routes, checkFiles(git, patterns))
@@ -224,7 +224,7 @@ export async function selectReaders(top, base, head, routes, system = SYSTEM) {
   const unread = code.filter((path) => !read.has(path) && (!browser || (rest !== null ? routed.length === 0
     : unheld.includes(path) && routed.length === 0)))
   if (!browser) unread.push(...specs)
-  return { units, checks: [...new Set([...checks, ...routed, ...(browser ? specs : [])])].sort(), unread, rest }
+  return { units, checks: [...new Set([...checks, ...routed, ...(browser ? specs : [])])].sort(), unread, rest, found }
 }
 
 // ── readers ──────────────────────────────────────────────────────────────────
@@ -322,6 +322,7 @@ async function readers(ctx, ref, stories) {
   const exits = await Promise.all(sets)
   if (ctx.stopped) throw new Refusal(`stopped by ${ctx.stopped}; no summary is written, run again`)
   const red = exits.some((exit) => exit !== 0)
+  const none = noMapStep(ctx, { ...picked.found, red, unread, rest, code }, system); if (none !== null) return none // 1.9.8
   const owes = [...unread, ...(browser && rest !== null ? [OWED_ALL] : [])]
   if (owes.length > 0) {
     attempt(() => appendOwed({ epic: ctx.epic, commit: merge.commit, checks: owes,
@@ -407,7 +408,7 @@ async function clear(system, top, epic, accept, only, keep, next) {
     if (last === undefined) {
       if (underWay(top, epic, id, system)) system.out(`running: ${id}\n`)
       else block(id, 'no merge-readers record for its merge: run merge-check.mjs readers', merge)
-    } else if (last.result === 'not-checked') {
+    } else if (last.result === 'not-checked' || noMapOwed(last)) {
       const covered = last.files.every((file) => owed.some((one) => one.commit === merge.commit &&
         (one.checks.includes(file.path) || one.checks.includes(OWED_ALL))))
       if (!covered) block(id, 'not checked, and no OWED line covers it', merge)
@@ -493,5 +494,5 @@ export async function main(args, given = SYSTEM) {
 }
 
 if (process.argv[1] && attempt(() => realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)), false)) {
-  process.exitCode = await main(process.argv.slice(2))
+  main(process.argv.slice(2)).then((code) => (process.exitCode = code)) // not awaited: merge-story.mjs and merge-no-map.mjs import() this file
 }

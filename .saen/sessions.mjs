@@ -80,7 +80,9 @@ const STALE_MS = 30_000
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]{1,200}$/
 const AFTER_WORKER = 'sessions: the release check and its fixes run in a worker: release it after that check passes, ' +
   'or claim a new one'
+// docs/releases/checks/ is the release checklist's folder (release-checks.mjs), never a handoff's slug (kit 1.9.8)
 const HANDOFF = /^docs\/(?:epics|releases)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/HANDOFF\.md$/
+const CHECKLIST = /^docs\/releases\/checks\//i // any case: a folder name that differs only in case is the same on macOS
 // eslint-disable-next-line no-control-regex
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 
@@ -149,7 +151,7 @@ function parse(args) {
     }
     if (!BRANCH.test(got.branch)) stop(2, 'sessions: --branch must be a branch name')
     const where = 'docs/epics/<dir>/HANDOFF.md or docs/releases/<slug>/HANDOFF.md'
-    if (!HANDOFF.test(got.handoff)) stop(2, `sessions: --handoff must be ${where}`)
+    if (!HANDOFF.test(got.handoff) || CHECKLIST.test(got.handoff)) stop(2, `sessions: --handoff must be ${where}`)
   }
   return got
 }

@@ -61,10 +61,12 @@
 //
 // Exit: 0 clean; 1 a clash, NO PATHS or NOT COMPARED in a batch of two or more stories, a dependency
 // that does not point backwards, a FOLLOWS problem, or a Modify path that is missing or not resolved;
-// 2 a usage error (no folder, no stories/ folder, a bad --id). Node built-ins only; it reads files and
-// starts no process. Every printed value has its control characters and direction marks escaped.
+// 2 a usage error (no folder, no stories/ folder, a bad --id). BUILT (1.9.8): a batch whose every story merge-check.mjs
+// findMerge finds on the integration branch (merge-no-map.mjs builtIds; git, only at a clash) prints each clash as
+// `BUILT <batch>: <path> (<ids>)`, and those do not count for the exit. Every printed value is escaped.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { builtIds } from './merge-no-map.mjs'
 import { screenLines } from './screen-collision.mjs'
 
 const USAGE = 'usage: node .saen/collision-check.mjs <epic-folder> [--id <regex>] [--worktree <dir>] [--screens]'
@@ -265,6 +267,7 @@ const lines = []
 if (headingOrder.length === 0) lines.push('no Batch headings in BATCHES.md: batches ordered by number, then letter')
 
 // ── clashes, per batch ───────────────────────────────────────────────────────
+let merged // the ids merged into the integration branch, looked up once, at the first clash
 
 for (const label of order) {
   const inBatch = stories.filter((s) => s.batch === label)
@@ -318,8 +321,10 @@ for (const label of order) {
       lines.push(`batch ${show(label)}: ${inBatch.length} stories, ${owners.size + wide.length} paths, no path twice${note}`)
     }
   } else {
-    for (const c of clashes) lines.push(`batch ${show(label)}: ${c}${note}`)
-    problems += clashes.length
+    const built = (await (merged ??= builtIds(folder, stories.map((s) => s.id)))) // 1.9.8: merged stories (findMerge)
+    const done = inBatch.every((s) => built.has(s.id))
+    for (const c of clashes) lines.push(done ? `BUILT ${show(label)}: ${c.slice('CLASH '.length)}` : `batch ${show(label)}: ${c}${note}`)
+    if (!done) problems += clashes.length
   }
 }
 const noBatch = stories.filter((s) => s.batch === null)

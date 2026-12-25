@@ -2,8 +2,8 @@
 // and the final review and the fix ranges bound to them (review-record.mjs), so the review rule (review-gate.mjs) lets the
 // one full run start; and the story file a fix merges with. The contract: docs/workflow/drive.md, "The order".
 //
-// Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins and drive-steps.mjs
-// only; it starts nothing itself. drive.mjs passes x: { epic, tree (the integration worktree), git(...args) (git in that
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins, drive-steps.mjs
+// and drive-register.mjs only; it starts nothing itself. drive.mjs passes x: { epic, tree (the integration worktree), git(...args) (git in that
 // tree), record(...args) (`node .saen/review-record.mjs <args>` there, with a script step's environment), dir (the
 // driver's state folder of the epic) }, each call -> { code, text }. Importing it runs nothing; drive.mjs and the tests import it.
 //
@@ -19,21 +19,25 @@
 //          merge tip>` for each of the two reviews, and before a full run again for any not bound yet.
 //   The full run starts only when both reviews are done and each merged round is bound to both (fullWhy); else its step
 //   fails with the reason, as a refused full-check.mjs start would. A red full run is fixed and run again, never reviewed again.
+// KIT 1.9.8 (drive-register.mjs): an epic under the 1.9.8 rules has the touched check (a batch check on the final
+// commit) in place of the full run: a red touched:1's fix round is `touched` (finalfix:touched, mergefix:touched, bound
+// to both reviews as the full run's is), and its story file and prompt name the touched check.
 //
 // Exports: fixStep, findingIds, reviewStart, reviewDone, bindFixes, fullWhy, commitFix.
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
+import { FIX_WHAT } from './drive-register.mjs'
 import { fixStoryText } from './drive-steps.mjs'
 
 const [COMMIT, ID] = [/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/, /^r[0-9a-f]{12}$/]
 const KINDS = ['security', 'final']
-const ROUNDS = ['mergefix:final', 'mergefix:full']
+const ROUNDS = ['mergefix:final', 'mergefix:full', 'mergefix:touched']
 const STAGE = { security: 'security-review', final: 'final-review' }
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const first = (text) => String(text ?? '').trim().split('\n')[0].slice(0, 200)
 
 /** The fix step a mergefix step merges: `final` and `full` the final gate's two rounds, else a batch fixer. */
-export const fixStep = (rest) => ({ final: 'finalfix', full: 'finalfix:full' })[rest] ?? `fixer:${rest}`
+export const fixStep = (rest) => ({ final: 'finalfix', full: 'finalfix:full', touched: 'finalfix:touched' })[rest] ?? `fixer:${rest}`
 
 /** The finding ids of a review's reply: the ids its finding lines start with (H1, M2, L3), else ids made from its last
  * line `FINDINGS: <high> <medium> <low>`; [] for none. */
@@ -142,7 +146,7 @@ export function fullWhy(state) {
 /** A fix's story file, committed on the integration branch right before its merge (H1), once. what: `final` (the final
  * gate's findings), `full` (a red full run) or a fixer's batch round. */
 export function commitFix(x, fix, rest) {
-  const what = { final: 'the final gate', full: 'the red full run' }[rest] ?? `the red batch check on ${fix.commit}`
+  const what = { final: 'the final gate', ...FIX_WHAT }[rest] ?? `the red batch check on ${fix.commit}`
   const text = fixStoryText({ fixId: fix.fixId, batch: fix.batch, commit: fix.commit, what })
   const path = join(x.tree, fix.storyFile)
   const clean = x.git('status', '--porcelain', '--', fix.storyFile)

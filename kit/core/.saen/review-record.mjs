@@ -4,10 +4,11 @@
 // review-gate.mjs reads them before every run of commands.verifyPr on an epic's integration branch.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's batch-records.mjs, check-records.mjs and run-ledger.mjs beside it. It starts only git, from a list of
+// It uses Node built-ins and the kit's batch-records.mjs, check-records.mjs, run-ledger.mjs and review-store.mjs (THE
+// STORE's code) beside it. It starts only git, from a list of
 // arguments and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
 //
-//   node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security
+//   node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security|design-attack
 //       records that a review of <commit> starts (a commit of this repo that holds docs/epics/<folder>); one line, then
 //       the new review id alone as the last line
 //   node .saen/review-record.mjs done --id <id> --findings <ids|none>
@@ -20,11 +21,28 @@
 //       or a red units part of its batch check (batch-records.mjs, units or units-shared, exit over 0 or a signal) is
 //       on a commit that holds the review's commit and that <sha> holds: the driver binds the fix of a red units:1 or
 //       a red full run to both reviews (docs/workflow/drive.md). Else refused, with the reason
+//   node .saen/review-record.mjs start --kind release --version <v> --commit <release start commit>
+//       (kit 1.9.8, H8) records that the release review of version <v> starts: no --epic; `done` and `fixed` as for a
+//       final review (its token-log stage is final-review). review-gate.mjs releaseRule reads it for a release run
+//   node .saen/review-record.mjs start --kind fix-review --epic <folder> --base <sha> --commit <sha> [--owner-ruling <q>]
+//       (kit 1.9.8, 119.20) one Fable review of a fix pass's new lines in untrusted-input paths; `done` takes
+//       --owner-ruling too. THE FIX REVIEW and THE TIERS: review-fix.mjs's top
 //   node .saen/review-record.mjs status [--epic <folder>]
-//       one line a review, oldest first: `<id> <kind> <epic> <commit 12> <state>`, the state `open since <time>`,
-//       `stale (started <time>, no done in 3 h)` or `done <time>, findings <ids|none>, <attested>`, then its fix
-//       ranges; then each --no-review run of full-check.mjs
+//       one line a review, oldest first: `<id> <kind> <epic or release <v>> <commit 12> <state>`, the state `open since
+//       <time>`, `stale (started <time>, no done in 3 h)` or `done <time>, findings <ids|none>, <attested>`, then its fix
+//       ranges; then each --no-review run of full-check.mjs, then each owner ruling a full run used
 // Exit codes: 0 done; 1 refused, or the store cannot be read or written; 2 bad arguments, or not started from its file.
+//
+// THE DESIGN ATTACK (kit 1.9.8, story 119.8, H10): `start --kind design-attack --epic <folder> --commit <plan commit>`
+// records one Fable design attack of the whole plan (it is the plan review); plan-gate.mjs readyLines reads it. `start`
+// prints that the attack agent's brief must carry the line `Stage: design-attack` (agent-runs.mjs reads it as the
+// stage). Its finding ids are `<story id>-<H|M|L><n>` (a story of the epic) or `E-<H|M|L><n>` (the epic). `done`, where
+// the guard layer is on (THE GUARD LAYER, or a default ref's kit lock lists the guard), needs a hook line of the token
+// log (an `agentId` and an `agentType` that is not main) of stage design-attack, at or after `start`, whose `model` is
+// on a tier model-check.mjs's STAGE_TABLE gives design-attack (fable), and whose agent id no done line of the store
+// holds: the id is stored in the done line (`agent`) and used once. `fixed --id --commit` binds one commit per design
+// attack, the commit that writes its findings, and only when it has findings; a second `fixed` is refused, so a later
+// plan change needs a new design attack (ruling R1).
 //
 // THE GUARD LAYER. Where the repo has .saen/agent-runs.mjs (the guard layer's token log hook), `done` needs a line of
 // the token log with the stage of the review (final-review; security-review for a security review) whose `time` is at
@@ -38,154 +56,70 @@
 // breaks it makes the reader throw). It is a store of its own: the check-record stores keep 1.9.6's keys and kinds, so
 // a 1.9.6 reader reads them as before, and one store serves every worktree of a repo.
 // A LINE: one JSON object, exactly one of these (and `prev`)
-//   { v: 1, time, op: 'start', id, epic, kind, commit }         kind: final or security; commit: a full id
-//   { v: 1, time, op: 'done', id, findings, attested }           findings: sorted ids, [] for none; attested: token-log
-//                                                                or self
+//   { v: 1, time, op: 'start', id, epic, kind, commit }         kind: final, security or design-attack; commit: a full id
+//   { v: 1, time, op: 'done', id, findings, attested, agent? }   findings: sorted ids, [] for none; attested: token-log
+//                                                                or self; agent: the attesting agent id (design-attack)
 //   { v: 1, time, op: 'fixed', id, commit }                      the fix range is the start's commit..commit
 //   { v: 1, time, op: 'no-review', epic, commit, run, reason }   a full run started with --no-review (review-gate.mjs)
+//   { v: 1, time, op: 'start', id, kind: 'release', version, commit }   a release review (no epic)
+//   { v: 1, time, op: 'ruling', epic, commit, run, session, offset }  an owner ruling a full run used (full-run-rule.mjs,
+//                                                                design attack H7): the owner message at byte `offset`
+//                                                                of session `session`'s log; each is used once
+//   { v: 1, time, op: 'ruling', kind: 'builder-why', what, session, offset, hex }  one a builder run's owner-named --why
+//                                                                used (useOwnerWhy, R22); hex: the quote's sha256, 8 hex
 //   id: `r` and 12 hex digits; time: when it was written, ISO.
 //
 // Exports: SYSTEM, STALE_MS, ID, isLine, readLines(system), reviewsOf(lines, now), hasFindings, appendReview(line, system),
-// recordNoReview(facts, system), noReviewText(top, epics, system) (release-report.mjs), main(args, system).
-import { randomBytes } from 'node:crypto'
+// recordNoReview(facts, system), recordRuling(facts, system) (refuses a second use of one owner message), recordWhy,
+// noReviewText(top, epics, system) (release-report.mjs), main(args, system).
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readBatches } from './batch-records.mjs'
-import { appendChained, chained, read as readRecords, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { read as readRecords } from './check-records.mjs'
 import { openRepo } from './opt-in.mjs'
-import { openState, repoPath, safeText } from './run-ledger.mjs'
+import { repoPath, safeText } from './run-ledger.mjs'
+import { STAGE_TABLE, tierOf } from './model-check.mjs'
+import { guardListed } from './approvals-mockups.mjs'
+import { fixFinding, fixStart, rulingText, tierCheck } from './review-fix.mjs'
+import { AGENT, appendReview, COMMIT, EPIC, FINDING, hasFindings, ID, isText, KINDS, MAX_FINDINGS, readLines, reviewsOf, SYSTEM, VERSION } from './review-store.mjs'
+// THE STORE and its lines are review-store.mjs's (no module this file loads imports this file back); exported here too
+export { appendReview, hasFindings, ID, isLine, noReviewText, readLines, REASON, recordNoReview, recordRuling, recordWhy, reviewsOf, STALE_MS, SYSTEM } from './review-store.mjs'
 
 const NAME = 'review-record'
-const SUFFIX = '.reviews.jsonl'
-export const STALE_MS = 3 * 60 * 60 * 1000
-export const ID = /^r[0-9a-f]{12}$/
-const EPIC = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // as check-records.mjs takes an epic folder
-const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const SHA_ARG = /^[0-9a-f]{7,64}$/
-const FINDING = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/
-const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/ // as full-check.mjs names a run
-const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
-export const REASON = /^[^\p{C}\p{Zl}\p{Zp}]{10,300}$/u // as full-check.mjs takes --again: printable
-const KINDS = ['final', 'security']
-const STAGE = { final: 'final-review', security: 'security-review' } // agent-runs.mjs's stages
-const MAX_FINDINGS = 200
+const STAGE = { final: 'final-review', security: 'security-review', 'design-attack': 'design-attack', release: 'final-review', 'fix-review': 'fix-review' } // agent-runs.mjs's stages
+/** What a review is of: its epic, or `release <v>`. */
+const nameOf = (review) => review.epic ?? `release ${review.version}`
+const ATTACK_FINDING = /^(?:(\d{1,4})\.\d{1,3}[a-z]?|E)-[HML]\d{1,4}$/ // THE DESIGN ATTACK's finding ids
 const MAX_LOG = 64 * 1024 * 1024
-const KEYS = {
-  start: ['v', 'time', 'op', 'id', 'epic', 'kind', 'commit'],
-  done: ['v', 'time', 'op', 'id', 'findings', 'attested'],
-  fixed: ['v', 'time', 'op', 'id', 'commit'],
-  'no-review': ['v', 'time', 'op', 'epic', 'commit', 'run', 'reason'],
-}
 const USAGE = [
-  'usage: node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security',
-  '       node .saen/review-record.mjs done --id <id> --findings <ids|none>',
+  'usage: node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security|design-attack',
+  '       node .saen/review-record.mjs start --kind release --version <v> --commit <sha>',
+  '       node .saen/review-record.mjs start --kind fix-review --epic <folder> --base <sha> --commit <sha> [--owner-ruling <quote>]',
+  '       node .saen/review-record.mjs done --id <id> --findings <ids|none> [--owner-ruling <quote>]',
   '       node .saen/review-record.mjs fixed --id <id> --commit <sha>',
   '       node .saen/review-record.mjs status [--epic <folder>]',
 ].join('\n')
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
-const isText = (value, shape) => typeof value === 'string' && shape.test(value)
 const short = (commit) => commit.slice(0, 12)
 const why = (error) => safeText(error instanceof Error ? error.message : String(error)).slice(0, 300)
-
-/** check-records.mjs's system (git, state folder, repo id, wall clock), and out, err and the random id. Tests pass
- * their own. */
-export const SYSTEM = Object.freeze({
-  ...RECORDS_SYSTEM,
-  out: (text) => process.stdout.write(text),
-  err: (text) => process.stderr.write(text),
-  newId: () => `r${randomBytes(6).toString('hex')}`,
-})
 
 class Refusal extends Error {}
 const refuse = (text) => {
   throw new Refusal(text)
 }
 
-// ── the store ────────────────────────────────────────────────────────────────
-/** True when `value` is a line of one of the shapes at the top of this file, with exactly its keys (without `prev`). */
-export function isLine(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  if (typeof value.op !== 'string' || !Object.hasOwn(KEYS, value.op)) return false
-  const keys = KEYS[value.op]
-  if (Object.keys(value).length !== keys.length || !keys.every((key) => Object.hasOwn(value, key))) return false
-  if (value.v !== 1 || !isText(value.time, TIME) || Number.isNaN(Date.parse(value.time))) return false
-  const { op, id, epic, kind, commit, findings, attested, run, reason } = value
-  if (op !== 'no-review' && !isText(id, ID)) return false
-  if (op === 'start') return isText(epic, EPIC) && KINDS.includes(kind) && isText(commit, COMMIT)
-  if (op === 'fixed') return isText(commit, COMMIT)
-  if (op === 'done') {
-    return ['token-log', 'self'].includes(attested) && Array.isArray(findings) && findings.length <= MAX_FINDINGS &&
-      findings.every((one, n) => isText(one, FINDING) && (n === 0 || findings[n - 1] < one))
-  }
-  return isText(epic, EPIC) && isText(commit, COMMIT) && isText(run, RUN_ID) && isText(reason, REASON)
-}
-
-/** The review lines of the working folder's repo, oldest first; [] when there is no store. Throws when it cannot be
- * read (a broken chain, a link, another user's file). */
-export const readLines = (system = SYSTEM) =>
-  chained(openState(system), storeName(system, SUFFIX), isLine).map((one) => one.record)
-
-/** Adds a line to the store of the working folder's repo; throws why it cannot. */
-export function appendReview(line, system = SYSTEM) {
-  if (!isLine(line)) throw new Error('the review record is not of a review record shape')
-  return appendChained(line, system, storeName(system, SUFFIX), isLine)
-}
-
-/** The reviews the lines describe, oldest first: { id, epic, kind, commit, start, done, fixes, state } (done: the
- * done line or null; fixes: the fix commits; state: open, stale or done at `now`, ms). */
-export function reviewsOf(lines, now) {
-  const found = new Map()
-  for (const line of lines) {
-    if (line.op === 'start' && !found.has(line.id)) {
-      found.set(line.id, { id: line.id, epic: line.epic, kind: line.kind, commit: line.commit, start: line.time, done: null, fixes: [] })
-    }
-    const one = found.get(line.id)
-    if (one === undefined) continue
-    if (line.op === 'done' && one.done === null) one.done = line
-    if (line.op === 'fixed' && !one.fixes.includes(line.commit)) one.fixes.push(line.commit)
-  }
-  return [...found.values()].map((one) => ({
-    ...one,
-    state: one.done !== null ? 'done' : now - Date.parse(one.start) > STALE_MS ? 'stale' : 'open',
-  }))
-}
-
-/** True when `review` (done) has findings, or a done review of the same epic on the same commit has (a security
- * review's fixes then bind to the final review too): when review-gate.mjs's refusal names `fixed` (final review #5). */
-export const hasFindings = (review, reviews) => reviews.some((one) => one.state === 'done' && one.done.findings.length > 0 &&
-  one.epic === review.epic && one.commit === review.commit)
-
-/** Text from the store for a Markdown report: escaped so it makes no link, code, cell or tag. */
-const md = (text) => safeText(text).replace(/[\\`|[\]]/g, '\\$&').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-
-/** For release-report.mjs's runs section (final review #9): the --no-review full runs of `epics` in the review store of
- * the repo at `top`, each with its run, commit, time and reason, or `None.`; a store that cannot be read is said.
- * Never throws. system: its stateDir is used. */
-export function noReviewText(top, epics, system = SYSTEM) {
-  const head = '#### Full runs started with --no-review\n\n'
-  let lines
-  try {
-    lines = readLines({ ...SYSTEM, stateDir: system.stateDir ?? SYSTEM.stateDir, cwd: () => top })
-  } catch (error) {
-    return `${head}The review store cannot be read: ${md(why(error))}`
-  }
-  const runs = lines.filter((one) => one.op === 'no-review' && epics.includes(one.epic))
-  if (runs.length === 0) return `${head}None.`
-  return head + runs.map((one) => `- \`${one.run}\` on \`${short(one.commit)}\` (${md(one.epic)}), ${one.time}: ${md(one.reason)}`).join('\n')
-}
-
-/** Adds the line of a full run started with --no-review (review-gate.mjs); throws why it cannot. */
-export const recordNoReview = ({ epic, commit, run, reason }, system = SYSTEM) =>
-  appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'no-review', epic, commit, run, reason }, system)
-
 // ── the commands ─────────────────────────────────────────────────────────────
-const OPTIONS = { start: ['--epic', '--commit', '--kind'], done: ['--id', '--findings'], fixed: ['--id', '--commit'], status: ['--epic'] }
+const OPTIONS = { start: ['--epic', '--commit', '--kind', '--version', '--base', '--owner-ruling'], done: ['--id', '--findings', '--owner-ruling'], fixed: ['--id', '--commit'], status: ['--epic'] }
 const GOOD = {
   '--epic': (value) => EPIC.test(value),
+  '--version': (value) => VERSION.test(value),
   '--commit': (value) => SHA_ARG.test(value),
+  '--base': (value) => SHA_ARG.test(value),
+  '--owner-ruling': (value) => value.length <= 2000, // the quote's own rules: full-run-rule.mjs findOwnerQuote
   '--kind': (value) => KINDS.includes(value),
   '--id': (value) => ID.test(value),
   '--findings': (value) => value === 'none' || (value.split(',').length <= MAX_FINDINGS && value.split(',').every((one) => FINDING.test(one))),
@@ -201,7 +135,11 @@ function parse([command, ...args]) {
     if (!allowed.includes(name) || value === undefined || !GOOD[name](value) || Object.hasOwn(asked, name.slice(2))) return null
     asked[name.slice(2)] = value
   }
-  return command === 'status' || allowed.every((name) => Object.hasOwn(asked, name.slice(2))) ? asked : null
+  if (command === 'status') return asked
+  // start: --epic for every kind but release, --version for release only
+  const needed = command !== 'start' ? allowed.filter((name) => name !== '--owner-ruling') : ['--commit', '--kind', asked.kind === 'release' ? '--version' : '--epic', ...(asked.kind === 'fix-review' ? ['--base'] : [])]
+  const extra = command === 'start' && (Object.hasOwn(asked, asked.kind === 'release' ? 'epic' : 'version') || (asked.kind !== 'fix-review' && (Object.hasOwn(asked, 'base') || Object.hasOwn(asked, 'owner-ruling'))))
+  return !extra && needed.every((name) => Object.hasOwn(asked, name.slice(2))) ? asked : null
 }
 
 /** The top folder of the working folder's repo; refuses outside one. */
@@ -220,6 +158,8 @@ function commitOf(top, sha, system) {
 }
 
 const holds = (top, a, b, system) => a === b || system.git(top, ['merge-base', '--is-ancestor', a, b]).status === 0
+/** What review-fix.mjs gets from this file (it imports none of it). */
+const KIT = { refuse: (text) => refuse(text), commitOf, holds, readLines: (system) => readLines(system), reviewsOf, appendReview: (line, system) => appendReview(line, system) }
 
 /** The review `id`, read from the store; refuses when there is none. */
 function reviewOf(id, system) {
@@ -233,53 +173,97 @@ function tokenLogs(top, epic) {
   const common = attempt(() => repoPath(top))
   const main = common?.is === 'read' && basename(common.path) === '.git' ? dirname(common.path) : null
   const evidence = (root) => join(root, 'docs', 'epics', epic, '_evidence', 'agent-runs.jsonl')
+  if (epic === null) return common?.is === 'read' ? [join(common.path, 'saen', 'agent-runs.jsonl')] : [] // a release review
   return [...new Set([evidence(top), ...(main === null ? [] : [evidence(main)]),
     ...(common?.is === 'read' ? [join(common.path, 'saen', 'agent-runs.jsonl')] : [])])]
 }
 
-/** True when a token log holds a run of `stage` whose time is at or after `since` (ms). */
-function loggedRun(paths, stage, since) {
+/** The token log lines of `stage` whose time is at or after `since` (ms), oldest log first. */
+function loggedRuns(paths, stage, since) {
+  const found = []
   for (const path of paths) {
     const stat = attempt(() => lstatSync(path, { throwIfNoEntry: false }))
     if (!stat?.isFile() || stat.size > MAX_LOG) continue
     const text = attempt(() => readFileSync(path, 'utf8'), '')
     for (const line of text.split('\n')) {
       const value = line.trim() === '' ? null : attempt(() => JSON.parse(line))
-      if (value?.stage === stage && typeof value.time === 'string' && Date.parse(value.time) >= since) return true
+      if (value?.stage === stage && typeof value.time === 'string' && Date.parse(value.time) >= since) found.push(value)
     }
   }
-  return false
+  return found
 }
 
-function start(asked, top, system) {
+/** THE DESIGN ATTACK's attesting hook line: { agent } or { why } (the first line that fits, else why none does). */
+function attackAgent(runs, used) {
+  const tiers = STAGE_TABLE['design-attack'].tiers
+  const why = []
+  for (const run of runs) {
+    if (!isText(run.agentId, AGENT) || typeof run.agentType !== 'string' || run.agentType === 'main') why.push('a line that is no subagent hook line')
+    else if (!tiers.includes(tierOf(run.model))) why.push(`agent ${run.agentId} ran on ${tierOf(run.model)}, not ${tiers.join(' or ')}`)
+    else if (used.has(run.agentId)) why.push(`agent ${run.agentId} attested a design attack already`)
+    else return { agent: run.agentId }
+  }
+  return { why: why.length === 0 ? 'no line' : [...new Set(why)].slice(0, 3).join('; ') }
+}
+
+async function start(asked, top, system) {
   const commit = commitOf(top, asked.commit, system)
+  if (asked.kind === 'release') {
+    const id = system.newId()
+    if (!ID.test(id)) throw new Error('no review id could be made')
+    appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'start', id, kind: 'release', version: asked.version, commit }, system)
+    system.out(`started: release review of ${asked.version} on ${short(commit)}; when it ends: node .saen/review-record.mjs done --id ${id} --findings <ids|none>\n`)
+    system.out(`${id}\n`)
+    return 0
+  }
   if (system.git(top, ['cat-file', '-e', `${commit}:docs/epics/${asked.epic}`]).status !== 0) {
     refuse(`${short(commit)} has no docs/epics/${asked.epic}: name the epic's folder and a commit of its branch`)
   }
+  if (asked.kind === 'fix-review') return fixStart(asked, top, system, KIT)
   const id = system.newId()
   if (!ID.test(id)) throw new Error('no review id could be made')
   appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'start', id, epic: asked.epic, kind: asked.kind, commit }, system)
   system.out(`started: ${asked.kind} review of ${asked.epic} on ${short(commit)}; when it ends: node .saen/review-record.mjs done --id ${id} --findings <ids|none>\n`)
+  if (asked.kind === 'design-attack') {
+    system.out("the attack agent's brief must carry the line `Stage: design-attack` (the token log gives its run that stage), " +
+      'on a Fable-tier model; finding ids are <story id>-<H|M|L><n> or E-<H|M|L><n>\n')
+  }
   system.out(`${id}\n`)
   return 0
 }
 
-function done(asked, top, system) {
+async function done(asked, top, system) {
   const review = reviewOf(asked.id, system)
   if (review.state === 'done') refuse(`review ${review.id} is done already (${review.done.time})`)
   if (review.state === 'stale') refuse(`review ${review.id} is stale: it started ${review.start} and had no done within 3 h; start a new one`)
   const stage = STAGE[review.kind]
+  const attack = review.kind === 'design-attack'
+  const findings = asked.findings === 'none' ? [] : [...new Set(asked.findings.split(','))].sort()
+  const number = Number(/^(\d{1,4})-/.exec(review.epic)?.[1] ?? NaN)
+  const offShape = attack ? findings.find((one) => !ATTACK_FINDING.test(one) || (ATTACK_FINDING.exec(one)[1] !== undefined && Number(ATTACK_FINDING.exec(one)[1]) !== number)) : undefined
+  if (offShape !== undefined) refuse(`${offShape} is not a design attack's finding id: <story id>-<H|M|L><n> for a story of ${review.epic}, or E-<H|M|L><n> for the epic`)
+  if (fixFinding(review, findings) !== undefined) refuse(`${fixFinding(review, findings)} is not a fix-review's finding id: F-<H|M|L><n>`)
+  if (asked['owner-ruling'] !== undefined && !['final', 'security', 'fix-review'].includes(review.kind)) refuse(`a ${review.kind} review takes no --owner-ruling`)
   let attested = 'self'
-  if (existsSync(join(top, '.saen', 'agent-runs.mjs'))) {
-    if (!loggedRun(tokenLogs(top, review.epic), stage, Date.parse(review.start))) {
+  let agent = null
+  if (existsSync(join(top, '.saen', 'agent-runs.mjs')) || (attack && guardListed(top))) {
+    const runs = loggedRuns(tokenLogs(top, review.epic), stage, Date.parse(review.start))
+    if (runs.length === 0) {
       refuse(`the guard layer is on, and the token log has no run of stage ${stage} since review ${review.id} started (${review.start}): run the review agent, then done`)
+    }
+    agent = (await tierCheck({ review, runs, top, system, kit: KIT, quote: asked['owner-ruling'] })).agent // 119.20: THE TIERS
+    if (attack) {
+      const used = new Set(readLines(system).filter((one) => one.op === 'done' && typeof one.agent === 'string').map((one) => one.agent))
+      const found = attackAgent(runs, used)
+      if (found.why) refuse(`the token log has no design-attack run since ${review.start} that attests design attack ${review.id} (${found.why}): run one Fable agent whose brief holds the line Stage: design-attack, then done`)
+      agent = found.agent
     }
     attested = 'token-log'
   }
-  const findings = asked.findings === 'none' ? [] : [...new Set(asked.findings.split(','))].sort()
-  appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'done', id: review.id, findings, attested }, system)
+  const line = { v: 1, time: new Date(system.wall()).toISOString(), op: 'done', id: review.id, findings, attested }
+  appendReview(agent === null ? line : { ...line, agent }, system)
   const said = attested === 'self' ? 'self-attested (no guard layer: no token log was read)' : `the token log holds its ${stage} run`
-  system.out(`done: ${review.id}, ${review.kind} review of ${review.epic} on ${short(review.commit)}; findings: ${findings.join(', ') || 'none'}; ${said}\n`)
+  system.out(`done: ${review.id}, ${review.kind} review of ${nameOf(review)} on ${short(review.commit)}; findings: ${findings.join(', ') || 'none'}; ${said}\n`)
   return 0
 }
 
@@ -300,8 +284,12 @@ function fixed(asked, top, system) {
   if (commit === review.commit || !holds(top, review.commit, commit, system)) {
     refuse(`${short(commit)} does not come after the review's commit ${short(review.commit)}: a fix range is <review commit>..<fix commit>`)
   }
-  if (!hasFindings(review, reviewsOf(readLines(system), system.wall())) && !redRunBetween(top, review, commit, system)) {
-    refuse(`review ${review.id} found nothing (nor did a review of ${review.epic} on ${short(review.commit)}), and no red full run or units part of ${review.epic} ` +
+  if (review.kind === 'design-attack' || review.kind === 'fix-review') { // 119.20: a fix-review's findings bind its one fix
+    const [what, later] = review.kind === 'fix-review' ? ['fix-review', 'a later fix needs a new fix-review'] : ['design attack', 'a later plan change needs a new design attack']
+    if (review.fixes.length > 0) refuse(`${what} ${review.id} has its one fixed commit already (${short(review.fixes[0])}): ${later}`)
+    if (review.done.findings.length === 0) refuse(`${what} ${review.id} found nothing: there is no findings commit to bind`)
+  } else if (!hasFindings(review, reviewsOf(readLines(system), system.wall())) && !redRunBetween(top, review, commit, system)) {
+    refuse(`review ${review.id} found nothing (nor did a review of ${nameOf(review)} on ${short(review.commit)}), and no red full run or units part of ${nameOf(review)} ` +
       `is on a commit from ${short(review.commit)} to ${short(commit)}: there is nothing to fix, so a later commit needs a new review`)
   }
   if (review.fixes.includes(commit)) refuse(`${short(review.commit)}..${short(commit)} is bound to review ${review.id} already`)
@@ -318,11 +306,15 @@ export function statusLines(lines, now, epic) {
     const findings = one.done?.findings.join(', ') || 'none'
     const state = one.state === 'done' ? `done ${one.done.time}, findings ${findings}, ${one.done.attested === 'self' ? 'self-attested' : 'token log'}`
       : one.state === 'stale' ? `stale (started ${one.start}, no done in 3 h)` : `open since ${one.start}`
-    out.push(`${one.id} ${one.kind} ${one.epic} ${short(one.commit)} ${state}`)
+    out.push(`${one.id} ${one.kind} ${nameOf(one)} ${short(one.commit)} ${state}`)
     for (const fix of one.fixes) out.push(`  fix range: ${short(one.commit)}..${short(fix)}`)
   }
   for (const line of lines.filter((one) => one.op === 'no-review' && (epic === undefined || one.epic === epic))) {
     out.push(`no-review: full run ${line.run} on ${short(line.commit)} (${line.epic}), ${line.time}: ${line.reason}`)
+  }
+  for (const line of lines.filter((one) => one.op === 'ruling' && (epic === undefined || one.epic === epic))) {
+    out.push(rulingText(line) ?? (line.kind === 'builder-why' ? `ruling: builder run '${line.what}' --why, ${line.time}: owner message at ${line.offset} of session ${line.session}`
+      : `ruling: full run ${line.run} on ${short(line.commit)} (${line.epic}), ${line.time}: owner message at ${line.offset} of session ${line.session}`))
   }
   return out.length > 0 ? out : ['no review records']
 }
@@ -337,8 +329,8 @@ export async function main(args, system = SYSTEM) {
   try {
     const top = topOf(system)
     const own = { ...system, cwd: () => top }
-    if (asked.command === 'start') return start(asked, top, own)
-    if (asked.command === 'done') return done(asked, top, own)
+    if (asked.command === 'start') return await start(asked, top, own)
+    if (asked.command === 'done') return await done(asked, top, own)
     if (asked.command === 'fixed') return fixed(asked, top, own)
     statusLines(readLines(own), own.wall(), asked.epic).forEach((line) => system.out(`${safeText(line)}\n`))
     return 0

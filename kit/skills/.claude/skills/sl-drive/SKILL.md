@@ -45,9 +45,11 @@ the owner's answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n
 ## The order at the end
 
 When every batch is green the driver runs: the units and the fail-before run; the security review (where sign-in, data
-or money changed) and the final review; their fixes, built once; the units; one full check; the walk; the PR. The
-keeper writes each review's record (`node .saen/review-record.mjs start`, `done`, `fixed`); a full check with no done
-final review on the same code is refused. A red full run gets its own fix round and is never reviewed again.
+or money changed) and the final review; their fixes, built once; the units; the batch check (the driver's `touched`
+phase; no full run on an epic); the walk; the release entries (`register`); the PR. An epic under the 1.9.7 rules has
+one full check there instead. The keeper writes each review's record (`node .saen/review-record.mjs start`, `done`,
+`fixed`); a full check with no done final review on the same code is refused. A red check gets its own fix round and is
+never reviewed again.
 `node .saen/review-record.mjs status` shows the records.
 
 ## Stop or resume

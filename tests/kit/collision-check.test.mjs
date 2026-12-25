@@ -231,12 +231,14 @@ describe('collision-check.mjs (97.15 DW-17)', () => {
     expect(check(dir, '--id', '9\\.\\d+').stdout).toContain('result: clean (0 stories)')
   })
 
-  it('it imports node built-ins only and starts no process', () => {
+  // 119.16 DW-6: git runs only through merge-no-map.mjs builtIds, and only once a batch has a clash
+  it('it imports node built-ins, screen-collision.mjs and merge-no-map.mjs only, and starts no process itself', () => {
     const source = readFileSync(SCRIPT, 'utf8')
     const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
     expect(imports.length).toBeGreaterThan(0)
-    for (const i of imports) expect(i, i).toMatch(/^(node:|\.\/screen-collision\.mjs$)/)
+    for (const i of imports) expect(i, i).toMatch(/^(node:|\.\/screen-collision\.mjs$|\.\/merge-no-map\.mjs$)/)
     expect(source).not.toMatch(/child_process|\bimport\(|require\(/)
+    expect(source.match(/builtIds\(/g)).toHaveLength(1)
   })
 
   it("on the sample epic's folder, batch 4 holds no path twice", () => {
@@ -673,5 +675,106 @@ describe('collision-check.mjs: (follows the tip) (102.5)', () => {
     for (const phrase of ['an earlier batch', 'a later batch', 'share no path', 'follow each other', 'FOLLOWS', 'a story with no batch is ignored']) {
       expect(header, phrase).toContain(phrase)
     }
+  })
+})
+
+// ── 119.16 DW-6: a built batch ───────────────────────────────────────────────
+
+describe('119.16 DW-6: a batch whose every story is merged into the integration branch no longer fails the check', () => {
+  const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+  /** A git repo holding epic 42 (batch 1: 42.1 and 42.2 both list src/shared.ts; batch 2: 42.3), on its integration branch. */
+  function builtRepo() {
+    const root = temp('kit-collide-git-')
+    const git = (...args) => {
+      const r = spawnSync('git', [...IDENTITY, ...args], { cwd: root, encoding: 'utf8' })
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+    const dir = join(root, 'docs', 'epics', '42-fixture')
+    mkdirSync(join(dir, 'stories'), { recursive: true })
+    const stories = [
+      { id: '42.1', batch: '1', files: '- Modify: `src/shared.ts`' },
+      { id: '42.2', batch: '1', files: '- Modify: `src/shared.ts`\n- Create: `src/b.ts`' },
+      { id: '42.3', batch: '2', depends: 'STORY-42.1, STORY-42.2', files: '- Modify: `src/c.ts`' },
+    ]
+    for (const s of stories) writeFileSync(join(dir, 'stories', `STORY-${s.id}-fixture.md`), storyText(s))
+    writeFileSync(join(dir, 'BATCHES.md'), '# Batches\n\n## Batch 1\n\n## Batch 2\n')
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'the plan')
+    git('checkout', '-q', '-b', 'feature/epic-42-fixture')
+    /** A story branch with one commit, merged with --no-ff (or only made, with merge false). */
+    const story = (id, { merge = true } = {}) => {
+      git('checkout', '-q', '-b', `story/${id}-fixture`, 'feature/epic-42-fixture')
+      mkdirSync(join(root, 'src'), { recursive: true })
+      writeFileSync(join(root, 'src', `${id}.ts`), `export const id = '${id}'\n`)
+      git('add', '-A')
+      git('commit', '-q', '-m', `feat(${id}): built`)
+      git('checkout', '-q', 'feature/epic-42-fixture')
+      if (merge) git('merge', '-q', '--no-ff', '--no-edit', `story/${id}-fixture`)
+    }
+    return { root, dir, git, story }
+  }
+
+  it('every story of batch 1 merged: `BUILT 1: <path> (<ids>)`, and exit 0', () => {
+    const lab = builtRepo()
+    const before = check(lab.dir)
+    expect(before.status, before.out).toBe(1) // nothing merged yet: the 1.9.7 rule
+    expect(before.stdout).toContain('batch 1: CLASH src/shared.ts (42.1, 42.2)')
+    lab.story('42.1')
+    lab.story('42.2')
+    const r = check(lab.dir)
+    expect(r.status, r.out).toBe(0)
+    expect(r.stdout).toContain('BUILT 1: src/shared.ts (42.1, 42.2)\n')
+    expect(r.stdout).not.toContain('CLASH')
+    expect(r.stdout).toContain('result: clean (3 stories)')
+  })
+
+  it('a fast-forward merge counts as merged', () => {
+    const lab = builtRepo()
+    lab.story('42.1')
+    lab.git('checkout', '-q', '-b', 'story/42.2-fixture', 'feature/epic-42-fixture')
+    writeFileSync(join(lab.root, 'src', 'b.ts'), 'export {}\n')
+    lab.git('add', '-A')
+    lab.git('commit', '-q', '-m', 'feat(42.2): built')
+    lab.git('checkout', '-q', 'feature/epic-42-fixture')
+    lab.git('merge', '-q', '--ff-only', 'story/42.2-fixture')
+    const r = check(lab.dir)
+    expect(r.status, r.out).toBe(0)
+    expect(r.stdout).toContain('BUILT 1: src/shared.ts (42.1, 42.2)')
+  })
+
+  it('B-4: one story of the batch not merged: its clash still exits 1', () => {
+    const lab = builtRepo()
+    lab.story('42.1')
+    lab.story('42.2', { merge: false })
+    const r = check(lab.dir)
+    expect(r.status, r.out).toBe(1)
+    expect(r.stdout).toContain('batch 1: CLASH src/shared.ts (42.1, 42.2)')
+    expect(r.stdout).not.toContain('BUILT')
+  })
+
+  it('B-5: `git commit --allow-empty -m "Merge STORY-42.2: x"` for a story never merged counts as not merged', () => {
+    const lab = builtRepo()
+    lab.story('42.1')
+    lab.git('commit', '-q', '--allow-empty', '-m', 'Merge STORY-42.2: x')
+    const forged = check(lab.dir)
+    expect(forged.status, forged.out).toBe(1)
+    expect(forged.stdout).toContain('batch 1: CLASH src/shared.ts (42.1, 42.2)')
+    // a real merge commit whose subject names 42.2, of a branch that is no story/42.2 branch: a subject alone, too
+    lab.git('checkout', '-q', '-b', 'other', 'main')
+    lab.git('commit', '-q', '--allow-empty', '-m', 'other work')
+    lab.git('checkout', '-q', 'feature/epic-42-fixture')
+    lab.git('merge', '-q', '--no-ff', '-m', 'Merge STORY-42.2: x', 'other')
+    expect(check(lab.dir).status).toBe(1)
+  })
+
+  it('no integration branch, or a folder outside git: the 1.9.7 rule', () => {
+    const lab = builtRepo()
+    lab.story('42.1')
+    lab.story('42.2')
+    lab.git('checkout', '-q', 'main')
+    lab.git('branch', '-q', '-m', 'feature/epic-42-fixture', 'feature/epic-99-other')
+    expect(check(lab.dir).status).toBe(1)
   })
 })

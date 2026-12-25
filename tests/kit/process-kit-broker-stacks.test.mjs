@@ -10,7 +10,7 @@
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -394,8 +394,9 @@ describe('DW-6 races and failed starts', () => {
   })
   it('the real runner: bash -c with the text, in the cwd, with the env given', async () => {
     const dir = temp('kit-stacks-run-')
-    const code = await stacks.SYSTEM.run('printf "%s %s" "$SAEN_STACK_ID" "$PWD" > out; exit 4', { cwd: dir, env: { SAEN_STACK_ID: '7' }, limitMs: 10_000 })
-    expect(code).toBe(4)
+    // 119.17 DW-4: the runner resolves { code, tail, first, late }; command() still answers the code
+    const ran = await stacks.SYSTEM.run('printf "%s %s" "$SAEN_STACK_ID" "$PWD" > out; exit 4', { cwd: dir, env: { SAEN_STACK_ID: '7' }, limitMs: 10_000 })
+    expect(ran).toEqual({ code: 4, tail: '', first: '', late: false })
     expect(readFileSync(join(dir, 'out'), 'utf8')).toBe(`7 ${dir}`)
   })
 })
@@ -836,4 +837,196 @@ describe('113.7 DW-5: 8 named stacks and 12 runs, real processes', () => {
     expect(held.filter((one) => one.waited)).toHaveLength(2)
     expect(events.filter((event) => event.type === 'stack-start')).toHaveLength(10)
   }, 60_000)
+})
+
+// ── story 119.17: a stack is asked whether it is fresh before it is handed out; a failed start rests ─────────────
+const FRESH_TEXT = 'scripts/stack.sh fresh {stack}'
+/** git as stack-fresh.mjs asks it: local main and HEAD each hold `text` as commands.stackFresh (null: not set). */
+const gitWith = (text, head = text) => (cwd, args) => {
+  if (args[0] === 'rev-parse') return args[3] === 'refs/heads/main^{commit}' ? { status: 0, stdout: `${'a'.repeat(40)}\n` } : { status: 1, stdout: '' }
+  if (args[0] !== 'cat-file') return { status: 1, stdout: '' }
+  const value = args[2].startsWith('HEAD:') ? head : text
+  return { status: 0, stdout: JSON.stringify(value === null ? { layers: ['core'] } : { commands: { stackFresh: value } }) }
+}
+/** named() with commands.stackFresh set: `fresh(n, w)` answers the check of stack n (a code or { code, first }). */
+function freshWorld(options = {}, fresh = () => 0) {
+  const w = named(options)
+  const run = w.system.run
+  w.asked = []
+  w.system.git = gitWith(FRESH_TEXT)
+  w.system.run = async (text, call) => {
+    const n = / fresh (\d+)$/.exec(text)?.[1]
+    if (n === undefined) return run(text, call)
+    w.calls.push({ text, ...call }), w.asked.push(Number(n))
+    return fresh(Number(n), w)
+  }
+  return w
+}
+/** Two stacks up and free again (stack 1 and 2), the pool full (no room for a third). */
+async function twoFree(w, settings = w.settings({ max: 2 })) {
+  const [a, b] = [lease(w), lease(w)]
+  const off = w.system.git
+  w.system.git = gitWith(null) // the first takes start them: not asked
+  await stacks.take(a, settings, w.system), await stacks.take(b, settings, w.system)
+  await stacks.give(a, w.system), await stacks.give(b, w.system)
+  w.system.git = off
+  w.calls.length = 0
+  return settings
+}
+
+describe('119.17 DW-3: take asks a free stack first; stale is reset and asked again; not fresh goes back to free', () => {
+  it('R13: stack 1 is stale (seeded for main) until its reset ran; the run gets it only after the reset', async () => {
+    let reset = false
+    const w = freshWorld({ available: 100 }, () => (reset ? 0 : { code: 1, first: 'stale: seeded for main' }))
+    const settings = await twoFree(w)
+    const run = w.system.run
+    w.system.run = async (text, call) => { if (/ reset 1$/.test(text)) reset = true; return run(text, call) }
+    const one = lease(w)
+    expect(await stacks.take(one, settings, w.system)).toEqual({ stack: 1 })
+    expect(texts(w)).toEqual(['scripts/stack.sh fresh 1', 'scripts/stack.sh reset 1', 'scripts/stack.sh fresh 1'])
+    expect(w.calls[0]).toMatchObject({ cwd: one.worktree, limitMs: 60_000, env: expect.objectContaining({ SAEN_STACK_ID: '1', SAEN_STACK_NAME: '1' }) })
+    expect(pool(w).stacks.find((stack) => stack.n === 1)).toEqual(expect.objectContaining({ state: 'busy', lease: one.id }))
+    expect(pool(w).stacks.find((stack) => stack.n === 1).by).toBeUndefined()
+    expect(pool(w).fresh['1']).toEqual({ state: 'fresh', why: 'exit 0', time: new Date(w.now).toISOString() })
+    expect(stacks.list(w.system).find((row) => row.stack === 1).fresh).toEqual(pool(w).fresh['1'])
+  })
+  it('still stale after its reset: free again, `fresh` holds the answer, `stack-stale` logged, the next free stack is asked', async () => {
+    const w = freshWorld({ available: 100 }, (n) => (n === 1 ? { code: 1, first: 'stale: seeded for main' } : 0))
+    const settings = await twoFree(w)
+    const one = lease(w)
+    expect(await stacks.take(one, settings, w.system)).toEqual({ stack: 2 })
+    expect(texts(w)).toEqual(['scripts/stack.sh fresh 1', 'scripts/stack.sh reset 1', 'scripts/stack.sh fresh 1', 'scripts/stack.sh fresh 2'])
+    expect(pool(w).stacks.map((stack) => [stack.n, stack.state])).toEqual([[1, 'free'], [2, 'busy']])
+    expect(pool(w).fresh['1']).toMatchObject({ state: 'stale', why: 'stale: seeded for main' })
+    expect(w.events).toContainEqual(expect.objectContaining({ type: 'stack-stale', lease: one.id, reason: 'stack 1 stale: stale: seeded for main' }))
+  })
+  it('no free stack is fresh and there is room: a new stack starts (it is not asked)', async () => {
+    const w = freshWorld({ available: 100 }, () => ({ code: 1, first: 'old' }))
+    const settings = await twoFree(w, w.settings({ max: 3 }))
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 3 })
+    expect(w.asked).toEqual([1, 1, 2, 2])
+    expect(texts(w).at(-1)).toBe('scripts/stack.sh up 3')
+  })
+  it('B-8: every stack answers exit 2 and there is no room: one rejection, not a wait; each asked once, no reset', async () => {
+    const w = freshWorld({ available: 100 }, () => ({ code: 2 }))
+    const settings = await twoFree(w)
+    await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/^no fresh stack: 2 stale or unknown; first: exit 2$/)
+    expect(texts(w)).toEqual(['scripts/stack.sh fresh 1', 'scripts/stack.sh fresh 2'])
+    expect(pool(w).stacks.map((stack) => [stack.n, stack.state, stack.by])).toEqual([[1, 'free', undefined], [2, 'free', undefined]])
+  })
+  it('B-1: the branch\'s own commands.stackFresh differs: refused, nothing runs, not handed out', async () => {
+    const w = freshWorld({ available: 100 })
+    const settings = await twoFree(w)
+    w.system.git = gitWith(FRESH_TEXT, 'true')
+    await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow("no fresh stack: 2 stale or unknown; first: commands.stackFresh differs from the default branch's")
+    expect(w.calls).toEqual([])
+    expect(pool(w).fresh['1'].state).toBe('refused')
+  })
+  it('B-6: two takes at once with one free stack and no room: one gets it, the other sees it `resetting` and waits', async () => {
+    const seen = []
+    const w = freshWorld({ available: 100 }, async (n, world) => { seen.push(pool(world).stacks.find((s) => s.n === n).state); await sleep(150); return 0 })
+    const settings = w.settings({ max: 1 })
+    const first = lease(w)
+    w.system.git = gitWith(null)
+    await stacks.take(first, settings, w.system), await stacks.give(first, w.system)
+    w.system.git = gitWith(FRESH_TEXT)
+    const [a, b] = [lease(w), lease(w)]
+    const got = await Promise.all([stacks.take(a, settings, w.system), sleep(30).then(() => stacks.take(b, settings, w.system))])
+    expect(got).toEqual([{ stack: 1 }, { wait: 'stack: 1 of 1 busy; one more needs 1.5 GB, 98.5 GB free' }])
+    expect(seen).toEqual(['resetting'])
+    expect(w.asked).toEqual([1])
+  })
+  it('without commands.stackFresh on the default refs nothing is asked and nothing changes (the 1.9.7 take)', async () => {
+    const w = freshWorld({ available: 100 })
+    const settings = await twoFree(w)
+    w.system.git = gitWith(null)
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 1 })
+    expect(w.calls).toEqual([])
+    expect(pool(w).fresh).toBeUndefined()
+  })
+})
+
+describe('119.17 DW-4: a stackUp that fails is reported once with its last lines and rests 30 minutes', () => {
+  it('stack 2 prints `address already in use`: one rejection holding it, `rests`, the next take starts stack 3 (B-5 at 5 min); at 31 min 2 may start', async () => {
+    const w = named({ available: 100 })
+    const run = w.system.run
+    w.system.run = async (text, call) => (/ up 2$/.test(text) ? (w.calls.push({ text, ...call }), { code: 1, tail: 'Error: address already in use', first: 'Error: address already in use' }) : run(text, call))
+    const settings = w.settings()
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 1 })
+    await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/^stack 2 could not start: commands\.stackUp exit 1; its last lines: Error: address already in use$/)
+    expect(pool(w).rests).toEqual({ 2: { startFailed: new Date(w.now).toISOString(), log: 'Error: address already in use' } })
+    expect(pool(w).stacks.map((stack) => stack.n)).toEqual([1])
+    w.now += 5 * 60_000
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 3 })
+    expect(stacks.list(w.system).find((row) => row.stack === 2)).toMatchObject({ state: 'start failed', rest: { log: 'Error: address already in use' } })
+    lease(w, { kind: 'wait' }) // a waiting run: the sweep starts none on number 2 either
+    w.system.run = run
+    expect(await stacks.sweep(settings, w.system)).toEqual([expect.objectContaining({ stack: 4, act: 'start' })])
+    w.now += 26 * 60_000
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 4 }) // the free one the sweep started
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 2 })
+    expect(pool(w).rests).toEqual({})
+  })
+  it('the real runner: the last 20 lines of the output, escaped, are kept and named in the rejection', async () => {
+    const w = world()
+    const up = 'for i in $(seq 1 25); do echo "line $i"; done; echo "port 5432: address already in use" >&2; exit 1 # {stack}'
+    const system = { ...w.system, run: stacks.SYSTEM.run, env: () => ({ PATH: process.env.PATH }) }
+    const failed = stacks.take(lease(w), w.settings({}, { stackUp: up }), system)
+    await expect(failed).rejects.toThrow(/^stack 1 could not start: commands\.stackUp exit 1; its last lines: line 7\n[^]*\nport 5432: address already in use$/)
+    expect(pool(w).rests['1'].log.split('\n')).toHaveLength(20)
+  })
+})
+
+describe('119.17 DW-5: no check and no reset while a run is quiet; a stack a live lease holds is never reset', () => {
+  it('a quiet run lives: the free stack is not asked, not reset and not handed out; the take waits', async () => {
+    const w = freshWorld({ available: 100 }, () => ({ code: 1, first: 'old' }))
+    const settings = await twoFree(w)
+    const quiet = lease(w, { needs: [] })
+    writeFileSync(join(w.state, 'leases', `${quiet.id}.json`), JSON.stringify({ ...quiet, quiet: ['docker'], what: 'browser run', pgid: quiet.pid }), { mode: 0o600 })
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ wait: "stack: a start waits for builder 'browser run' (--quiet docker)" })
+    expect(w.calls).toEqual([])
+    expect(pool(w).stacks.map((stack) => stack.state)).toEqual(['free', 'free'])
+  })
+  it('B-3: a stale stack busy under a live lease is never asked or reset; the take starts another', async () => {
+    const w = freshWorld({ available: 100 }, () => ({ code: 1, first: 'old' }))
+    w.system.git = gitWith(null)
+    const holder = lease(w)
+    await stacks.take(holder, w.settings(), w.system)
+    w.system.git = gitWith(FRESH_TEXT)
+    expect(await stacks.take(lease(w), w.settings(), w.system)).toEqual({ stack: 2 })
+    expect(texts(w)).toEqual(['scripts/stack.sh up 1', 'scripts/stack.sh up 2'])
+    expect(pool(w).stacks.find((stack) => stack.n === 1)).toMatchObject({ state: 'busy', lease: holder.id })
+  })
+})
+
+describe('119.17 B-7: a 1.9.7 broker and a 1.9.8 broker on one state folder', () => {
+  /** The 1.9.7 broker-stacks.mjs (tests/fixtures/kit/kit-1.9.7, as the v1.9.7 tag has it) beside this kit's modules. */
+  async function old() {
+    const here = temp('kit-stacks-197-')
+    for (const name of readdirSync(SAEN).filter((file) => file.endsWith('.mjs'))) copyFileSync(join(SAEN, name), join(here, name))
+    copyFileSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.9.7', 'broker-stacks.mjs'), join(here, 'broker-stacks.mjs'))
+    return import(pathToFileURL(join(here, 'broker-stacks.mjs')).href)
+  }
+  it('the 1.9.7 take reads the pool with `fresh` and `rests`, passes over the stack a 1.9.8 take holds `resetting`, and answers a stack', async () => {
+    const v197 = await old()
+    expect(readFileSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.9.7', 'broker-stacks.mjs'), 'utf8')).not.toMatch(/stack-fresh/)
+    let open
+    const asked = new Promise((done) => { open = done })
+    let finish
+    const held = new Promise((done) => { finish = done })
+    const w = freshWorld({ available: 100 }, async () => (open(), await held, 0))
+    const settings = await twoFree(w, w.settings({ max: 'auto' }))
+    const newer = stacks.take(lease(w), settings, w.system)
+    await asked
+    const mid = pool(w)
+    expect(mid.stacks.find((stack) => stack.n === 1)).toMatchObject({ state: 'resetting', by: { pid: ME } })
+    writeFileSync(join(w.state, 'stacks', poolFiles(w)[0]), JSON.stringify({ ...mid, rests: { 9: { startFailed: new Date(w.now).toISOString(), log: 'x' } }, fresh: { 2: { state: 'stale', why: 'old', time: new Date(w.now).toISOString() } } }), { mode: 0o600 })
+    const older = { ...w.system, run: async (text, call) => (w.calls.push({ text, ...call }), 0) }
+    expect(await v197.take(lease(w), settings, older)).toEqual({ stack: 2 }) // 1.9.7 knows no freshness: the free stack 2
+    expect(pool(w)).toMatchObject({ rests: { 9: expect.any(Object) }, fresh: { 2: expect.any(Object) } }) // kept by its write
+    finish()
+    expect(await newer).toEqual({ stack: 1 })
+    expect(pool(w).stacks.map((stack) => [stack.n, stack.state])).toEqual([[1, 'busy'], [2, 'busy']])
+    expect(v197.list(w.system).map((row) => row.state)).toEqual(['busy', 'busy'])
+  })
 })

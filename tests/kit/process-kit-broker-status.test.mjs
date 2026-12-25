@@ -115,6 +115,26 @@ describe('DW-6: statusLines', () => {
     ]))
     expect(lines.join('\n')).not.toContain('stop:')
   })
+  it('119.17 DW-6: a stack\'s line ends with its last freshness answer and, while it rests, `resting until <HH:MM>: <first log line>`', () => {
+    const l = lab()
+    const until = NOW + 25 * 60_000
+    const hhmm = `${String(new Date(until).getHours()).padStart(2, '0')}:${String(new Date(until).getMinutes()).padStart(2, '0')}`
+    const lines = S.statusLines(base(l.state, {
+      pool: [
+        { stack: 1, repo: 'kit', state: 'busy', lease: A, idleMin: 0, fresh: { state: 'fresh', why: 'exit 0', time: new Date(NOW - 2 * 60_000).toISOString() } },
+        { stack: 2, repo: 'kit', state: 'start failed', idleMin: 0, rest: { startFailed: new Date(NOW - 5 * 60_000).toISOString(), until: new Date(until).toISOString(), log: 'Error: address already in use\nmore' } },
+        { stack: 3, repo: 'kit', state: 'free', idleMin: 4, fresh: { state: 'stale', why: 'stale: seeded for main', time: new Date(NOW - 3 * 60_000).toISOString() } },
+        { stack: 4, repo: 'kit', state: 'free', idleMin: 1, rest: { until: new Date(NOW - 1).toISOString(), log: 'gone' } },
+      ],
+    }), {}, l.system)
+    expect(lines).toEqual(expect.arrayContaining([
+      'stacks: 3',
+      `  stack 1  kit  busy  lease ${A}  idle 0 min  fresh fresh 2 min ago: exit 0`,
+      `  stack 2  kit  start failed  idle 0 min  resting until ${hhmm}: Error: address already in use`,
+      '  stack 3  kit  free  idle 4 min  fresh stale 3 min ago: stale: seeded for main',
+      '  stack 4  kit  free  idle 1 min',
+    ]))
+  })
   it('only: that lease alone', () => {
     const l = lab()
     expect(S.statusLines(base(l.state, { only: B }), {}, l.system)).toEqual([`  ${B}  builder  'old one'  2 CPUs (1-2)  1 GB (1-1)  pid 4242  for 5 min  repo ?  ends ?`])

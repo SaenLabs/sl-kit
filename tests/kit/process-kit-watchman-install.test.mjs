@@ -114,6 +114,9 @@ describe('DW-1: the exports, importing runs nothing, a frozen SYSTEM', () => {
   it('113.5: the installed copy holds batch-records.mjs and check-records.mjs, which the timer pass reads for an epic\'s work', () => {
     for (const file of ['batch-records.mjs', 'check-records.mjs', 'watchman-checks.mjs', 'watchman-rules.mjs']) expect(W.COPIES).toContain(file)
   })
+  it('119.6 DW-3: the installed copy holds the release rules and the 1.9.8 modules they read', () => {
+    for (const file of ['watchman-release.mjs', 'release-checks-file.mjs', 'full-run-rule.mjs', 'epic-pr-rules.mjs', 'rules-198.mjs']) expect(W.COPIES).toContain(file)
+  })
 
   it('importing it prints nothing and writes nothing', () => {
     const [home, state] = [temp(), temp()]
@@ -341,8 +344,9 @@ describe('DW-4: lingering and user systemd', () => {
     expect(l.calls.filter((c) => c.includes('linger') && !c.startsWith('loginctl show-user'))).toEqual([])
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out[0]).toMatch(/; lingering off$/)
-    expect(l.out[1]).toBe(line)
+    expect(l.out[0]).toBe('watchman: NOT alive: no pass yet') // 1.9.8 (119.18): the alive line first
+    expect(l.out[1]).toMatch(/; lingering off$/)
+    expect(l.out[2]).toBe(line)
   })
 
   it('no user systemd: exit 1 with its line, nothing written', () => {
@@ -374,6 +378,67 @@ describe('DW-5: macOS and other systems', () => {
   })
 })
 
+describe('story 119.18 DW-3: the first line of status says whether the watchman is alive', () => {
+  const lastPass = (l, minutes) => writeFileSync(join(l.state, 'watchman', 'last-pass'), `${ago(l, minutes)}\n`, { mode: 0o600 })
+  const statusOf = (l) => {
+    l.out.length = 0
+    expect(W.status(l.system)).toBe(0)
+    return l.out
+  }
+  let A
+  beforeAll(async () => { A = await import(pathToFileURL(join(CORE, 'watchman-alive.mjs')).href) })
+
+  it('aliveLine: alive with the last and the next pass; `next due now` once the last pass plus everyMin is past; each NOT alive reason', () => {
+    const t = { installed: true, on: true, everyMin: 10 }
+    const at = (min) => new Date(T0 - min * MIN).toISOString()
+    expect(A.aliveLine({ ...t, lastRun: at(4) }, T0)).toBe(`watchman: alive: last pass 4 min ago (${at(4)}), next in about 6 min`)
+    expect(A.aliveLine({ ...t, lastRun: at(12) }, T0)).toBe(`watchman: alive: last pass 12 min ago (${at(12)}), next due now`)
+    expect(A.aliveLine({ ...t, lastRun: at(10) }, T0)).toBe(`watchman: alive: last pass 10 min ago (${at(10)}), next due now`)
+    expect(A.aliveLine({ ...t, lastRun: at(30) }, T0)).toBe(`watchman: alive: last pass 30 min ago (${at(30)}), next due now`) // 3 intervals: still alive
+    expect(A.aliveLine({ ...t, lastRun: at(31) }, T0)).toBe(`watchman: NOT alive: last pass 31 min ago (${at(31)}), over 3 intervals`)
+    expect(A.aliveLine({ ...t, lastRun: at(45) }, T0)).toMatch(/^watchman: NOT alive: last pass 45 min ago/)
+    expect(A.aliveLine({ ...t, lastRun: at(-120) }, T0)).toBe(`watchman: NOT alive: a last pass time in the future (${at(-120)})`) // B-3
+    expect(A.aliveLine({ ...t, lastRun: null }, T0)).toBe('watchman: NOT alive: no pass yet')
+    expect(A.aliveLine({ ...t, on: false, lastRun: at(4) }, T0)).toBe('watchman: NOT alive: timer off')
+    expect(A.aliveLine({ ...t, on: false, agent: 'not loaded', lastRun: at(4) }, T0)).toBe('watchman: NOT alive: agent not loaded')
+    expect(A.aliveLine({ installed: false, on: false, everyMin: null, lastRun: at(4) }, T0)).toBe('watchman: NOT alive: not installed')
+    expect(A.aliveLine({ ...t, everyMin: null, lastRun: at(4) }, T0)).toBe('watchman: NOT alive: the interval cannot be read')
+    expect(A.aliveLine({ ...t, lastRun: at(4), lastExit: '1' }, T0)).toBe('watchman: NOT alive: last exit code 1')
+    expect(A.aliveLine({ ...t, lastRun: at(4), lastExit: '0' }, T0)).toMatch(/^watchman: alive: /)
+    expect(A.aliveLine({ ...t, lastRun: at(4), lastExit: '(never exited)' }, T0)).toMatch(/^watchman: alive: /) // no code yet
+  })
+
+  it('status on Linux: a pass 4 min ago with everyMin 10 starts `watchman: alive`, one 45 min ago `watchman: NOT alive`; the 1.9.7 lines follow unchanged', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    lastPass(l, 4)
+    const alive = statusOf(l)
+    expect(alive[0]).toBe(`watchman: alive: last pass 4 min ago (${ago(l, 4)}), next in about 6 min`)
+    expect(alive.slice(1)).toEqual([`watchman: timer on, every 10 min, kit 1.8.0 copy; last pass ${ago(l, 4)}; lingering on`])
+    lastPass(l, 45)
+    expect(statusOf(l)[0]).toBe(`watchman: NOT alive: last pass 45 min ago (${ago(l, 45)}), over 3 intervals`)
+  })
+
+  it('B-3: a last-pass file holding a time 2 hours in the future: NOT alive; the timer off: NOT alive', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    lastPass(l, -120)
+    expect(statusOf(l)[0]).toBe(`watchman: NOT alive: a last pass time in the future (${ago(l, -120)})`)
+    const off = lab({ active: 'inactive' })
+    expect(W.install(ON, off.system)).toBe(0)
+    lastPass(off, 4)
+    expect(statusOf(off)[0]).toBe('watchman: NOT alive: timer off')
+  })
+
+  it('watchman-install.mjs takes it by one import and one call, stays within 500 lines, and copies watchman-alive.mjs', () => {
+    const text = readFileSync(SCRIPT, 'utf8')
+    expect(text.match(/watchman-alive\.mjs'/g)).toHaveLength(2) // the import and the COPIES name
+    expect(text.match(/aliveLine\(/g)).toHaveLength(1)
+    expect(text.split('\n').length - 1).toBeLessThanOrEqual(500)
+    expect(W.COPIES).toContain('watchman-alive.mjs')
+  })
+})
+
 describe('DW-6: status and uninstall', () => {
   it('status: the timer line, a line per repo, a line per open owner incident, escaped and cut to 200 characters', () => {
     const l = lab()
@@ -386,6 +451,7 @@ describe('DW-6: status and uninstall', () => {
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
     expect(l.out).toEqual([
+      'watchman: alive: last pass 5 min ago (2026-12-08T11:55:00.000Z), next in about 5 min', // 1.9.8 (119.18)
       'watchman: timer on, every 10 min, kit 1.8.0 copy; last pass 2026-12-08T11:55:00.000Z; lingering on',
       'watchman: repo-a: 2 open, 1 acked (1 for the owner)',
       'watchman: repo-b: 0 open, 0 acked (0 for the owner)',
@@ -397,7 +463,7 @@ describe('DW-6: status and uninstall', () => {
   it('status with nothing installed: timer off, never a pass', () => {
     const l = lab({ active: 'inactive', linger: null })
     expect(W.status(l.system)).toBe(0)
-    expect(l.out).toEqual(['watchman: timer off, every - min, kit - copy; last pass never; lingering ?'])
+    expect(l.out).toEqual(['watchman: NOT alive: not installed', 'watchman: timer off, every - min, kit - copy; last pass never; lingering ?'])
   })
 
   it('uninstall disables and stops the timer, removes the two units and the copies, reloads; nothing else', () => {
@@ -616,12 +682,23 @@ describe('R54 D1 and D3: node .saen/watchman.mjs install | status | ack | uninst
     expect(s.calls()).toEqual(['systemctl --user show-environment', 'systemctl --user daemon-reload', 'systemctl --user enable --now saen-watchman.timer', `loginctl show-user ${userInfo().username} --property=Linger`])
     const status = s.cli('status')
     expect([status.status, status.stderr]).toEqual([0, ''])
-    expect(status.stdout).toBe('watchman: timer installed, every 5 min, linger on, last run never\n')
+    expect(status.stdout).toBe('watchman: NOT alive: no pass yet\nwatchman: timer installed, every 5 min, linger on, last run never\n') // 1.9.8: the alive line first (119.18 DW-3)
     const uninstall = s.cli('uninstall')
     expect([uninstall.status, uninstall.stderr, uninstall.stdout]).toEqual([0, '', 'watchman: uninstalled: the timer is stopped, its unit files and copies removed\n'])
     expect(s.calls().slice(-2)).toEqual(['systemctl --user disable --now saen-watchman.timer', 'systemctl --user daemon-reload'])
     expect(readdirSync(join(s.home, '.config', 'systemd', 'user'))).toEqual([])
     expect(realUnits()).toEqual(before)
+  }, 120_000)
+
+  it('119.18 DW-3, B-3: the real `watchman.mjs status` starts with the alive line (4 min ago alive; over 3 intervals or in the future NOT alive), the 1.9.7 line after it (live row 39)', () => {
+    const s = shell()
+    expect(s.cli('install').status).toBe(0)
+    for (const [offset, line] of [[-(4 * MIN + 5000), (at) => `watchman: alive: last pass 4 min ago (${at}), next in about 1 min`], [-20 * MIN, (at) => `watchman: NOT alive: last pass 20 min ago (${at}), over 3 intervals`], [2 * 60 * MIN, (at) => `watchman: NOT alive: a last pass time in the future (${at})`]]) {
+      const at = new Date(Date.now() + offset).toISOString()
+      writeFileSync(join(s.state, 'watchman', 'last-pass'), `${at}\n`, { mode: 0o600 })
+      const got = s.cli('status')
+      expect([got.status, got.stderr, ...got.stdout.split('\n').slice(0, 2)]).toEqual([0, '', line(at), `watchman: timer installed, every 5 min, linger on, last run ${at}`])
+    }
   }, 120_000)
 
   it('D3: ack from the command line writes the wall-clock time, never 1970', () => {

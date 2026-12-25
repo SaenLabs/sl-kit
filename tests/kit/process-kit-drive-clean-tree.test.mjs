@@ -71,10 +71,13 @@ describe('1.9.5: a driven session keeps its token line out of its worktree', () 
     expect(git(tree, 'status', '--porcelain', '--untracked-files=all')).toBe('')
   })
 
-  it('a session the driver did not start is still logged in its epic', () => {
+  it('a session the driver did not start is still logged: 1.9.8 (119.18), with no epic tree here, in the git common folder, never in its worktree', () => {
     const tree = storyTree()
     sessionEnd(tree, null)
-    expect(jsonLines(join(tree, LOG)).map((l) => l.agentId)).toEqual([SESSION])
+    const common = git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim()
+    expect(jsonLines(join(common, 'saen', 'agent-runs.jsonl')).map((l) => l.agentId)).toEqual([SESSION])
+    expect(existsSync(join(tree, LOG))).toBe(false)
+    expect(git(tree, 'status', '--porcelain', '--untracked-files=all')).toBe('')
   })
 })
 

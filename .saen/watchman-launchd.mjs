@@ -2,7 +2,7 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by
 // watchman-install.mjs, whose install, uninstall, timerState and status call it on macOS (`system.platform` darwin);
-// it has no command line, and importing it runs nothing. It uses Node built-ins only. It starts only /bin/launchctl,
+// it has no command line, and importing it runs nothing. It uses Node built-ins and watchman-alive.mjs (1.9.8). It starts only /bin/launchctl,
 // from a list of arguments and never through a shell. The system argument of each function is watchman-install.mjs's.
 //
 // THE AGENT (kit 1.9.6): `~/Library/LaunchAgents/<LABEL>.plist`, mode 0644, the user's own file, written through a
@@ -37,7 +37,8 @@
 //                               kitVersion, nodeDir, agent: 'loaded', 'not loaded' or 'disabled', runs, lastExit }
 //   agentNode(system)           { nodeDir } of the kit's plist (its ProgramArguments' node; null when unreadable), or
 //                               null when no kit plist is there: watchman-install.mjs checkNode's facts on macOS
-//   agentLines(t, statePath)   status's lines for agentState t plus lastRun: the agent line; `node moved` when the
+//   agentLines(t, statePath, now)  status's lines for agentState t plus lastRun: the alive line (watchman-alive.mjs,
+//                               kit 1.9.8; now in ms); the agent line; `node moved` when the
 //                               plist's node is gone; one line when the pass log (its last 64 KiB) shows EPERM, which
 //                               a launchd-started node gets in ~/Documents, ~/Desktop and ~/Downloads (no consent)
 //
@@ -48,6 +49,7 @@
 // after wake); a launchd-started process has no privacy consent for ~/Documents, ~/Desktop or ~/Downloads.
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { aliveLine } from './watchman-alive.mjs'
 
 const NAME = 'watchman'
 export const LABEL = 'io.saenlabs.kit.watchman'
@@ -253,9 +255,9 @@ function logTail(path) {
 }
 
 /** See the top of this file. */
-export function agentLines(t, statePath) {
+export function agentLines(t, statePath, now = Date.now()) {
   const extra = `${t.runs === null || t.runs === undefined ? '' : `; runs ${t.runs}`}${t.lastExit ? `; last exit code ${t.lastExit}` : ''}`
-  const lines = [`${NAME}: LaunchAgent ${t.installed ? t.agent : 'not installed'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? plain(t.kitVersion) : '-'} copy; last pass ${t.lastRun ?? 'never'}${extra}`]
+  const lines = [aliveLine(t, now), `${NAME}: LaunchAgent ${t.installed ? t.agent : 'not installed'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? plain(t.kitVersion) : '-'} copy; last pass ${t.lastRun ?? 'never'}${extra}`]
   if (t.installed && t.nodeDir !== null && !attempt(() => statSync(join(t.nodeDir, 'node')).isFile(), false)) lines.push(`${NAME}: node moved: ${plain(join(t.nodeDir, 'node'))} is gone; run node .saen/watchman.mjs install again`)
   const log = t.installed ? attempt(() => logTail(join(statePath, NAME, 'launchd.log')), null) : null
   if (log !== null && EPERM.test(log)) {

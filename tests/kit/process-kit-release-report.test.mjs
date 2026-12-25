@@ -444,6 +444,18 @@ describe('DW-5: full runs from the log and from the pass records, shown apart', 
     expect(runs).not.toContain('another epic')
   })
 
+  it('119.20 DW-9: per epic, the carried approvals (carriedCount) and the fix-review fix lines not reviewed', () => {
+    const lab = new Lab()
+    lab.epic('101-alpha', [logLine()])
+    lab.epic('102-beta', [logLine()])
+    const state = temp('kit-release-report-state-')
+    chmodSync(state, 0o700)
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--epic', '102-beta', '--print'], { env: { SAEN_STATE_DIR: state } })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain(['#### Carried approvals and fix-review fixes', '', '- `101-alpha`: carried approvals: 0',
+      '- `101-alpha`: fix-review fix lines not reviewed: 0', '- `102-beta`: carried approvals: 0', '- `102-beta`: fix-review fix lines not reviewed: 0'].join('\n'))
+  })
+
   it('without --from the pass records are "Not asked"', () => {
     const lab = new Lab()
     lab.epic('101-alpha', [logLine()])
@@ -921,9 +933,10 @@ describe('DW-12: the script conventions', () => {
   const source = () => readFileSync(SCRIPT, 'utf8')
 
   it('imports only Node built-ins and the kit scripts beside it (110.5; 111.11 adds usage.mjs, story-ready-records.mjs and chain-links.mjs; the check reads stricter-tests.mjs; 112.10 adds approvals-after-ready.mjs)', () => {
-    const from = [...source().matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
+    const from = [...source().matchAll(/(?:^|; )import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1]) // 119.20: a second import on a line counts too
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs|\.\/approvals-after-ready\.mjs|\.\/release-speed\.mjs|\.\/release-end-list\.mjs|\.\/review-record\.mjs)$/) // 115.4 adds release-end-list.mjs; 118 final review #9 review-record.mjs
+    expect(from).toContain('./rereview-gate.mjs')
+    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs|\.\/approvals-after-ready\.mjs|\.\/release-speed\.mjs|\.\/release-end-list\.mjs|\.\/review-store\.mjs|\.\/epic-pr-rules\.mjs|\.\/rereview-gate\.mjs)$/) // 115.4 adds release-end-list.mjs; 118 final review #9 review-record.mjs (review-store.mjs since the 119.20 fix pass, row 41); 119.3 epic-pr-rules.mjs; 119.20 rereview-gate.mjs
     expect(source()).not.toMatch(/\bimport\(|\brequire\(/)
   })
 

@@ -200,3 +200,73 @@ describe.skipIf(!linux)('112.41 stop-server never touches a Claude program, its 
     expect(f.killed).toEqual([real.plain.child.pid])
   })
 })
+
+describe('119.19 DW-8: temp-folder repos of the watchman\'s list that are gone or unreadable are left out', () => {
+  let root
+  const git = (cwd, ...args) => {
+    const got = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' })
+    if (got.status !== 0) throw new Error(`git ${args.join(' ')}: ${got.stderr}`)
+  }
+  const repoWith = (dir, settings) => {
+    mkdirSync(join(dir, '.saen'), { recursive: true })
+    git(dir, 'init', '-q')
+    if (settings) writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify(settings))
+    writeFileSync(join(dir, 'a.txt'), 'a\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'one')
+    return dir
+  }
+  /** A state folder whose watchman list of repos is `list`. */
+  const stateWith = (list) => {
+    const state = join(root, `state-${Math.random().toString(16).slice(2)}`)
+    mkdirSync(join(state, 'watchman'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(state, 'watchman', 'repos.json'), JSON.stringify(list))
+    return state
+  }
+  let tree, bare, kept
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-stop-temp-')))
+    scratch.push(root)
+    tree = repoWith(join(root, 'tree'), { schemaVersion: 1, layers: ['core'] })
+    bare = repoWith(join(root, 'bare'), null) // under the temp folder, no settings at HEAD
+    kept = repoWith(join(root, 'kept'), { schemaVersion: 1, layers: ['core'], standingServices: [{ port: 4321, name: 'svc' }] })
+  })
+  const standing = (state) => S.SYSTEM.standing(tree, { ...S.SYSTEM, stateDir: () => state })
+  /** main() for a fake listener on `port` in `tree`, with the real standing of `state`. */
+  const stop = (state, port = 5000) => {
+    const f = fake({ run: () => ({ status: 0, stdout: '321\n' }), uid: 1000, uidOf: () => 1000, pid: 900, parentOf: () => 1, nameOf: () => 'node',
+      tree: () => tree, cwdOf: () => tree, processes: () => new Map([[321, { pid: 321, parent: 1, group: 321, tty: 0, start: '1', name: 'node', exe: '/usr/bin/node' }]]),
+      identity: () => ({ is: 'running', bootId: 'b', start: '1' }), stateDir: () => state, standing: (at, system) => S.SYSTEM.standing(at, system) })
+    return { code: S.main([String(port)], f.system), f }
+  }
+
+  it('a gone temp folder and an unreadable temp repo: left out, with one note line naming how many', () => {
+    const state = stateWith({ old: [join(root, 'no-such-folder')], test: [bare], live: [kept] })
+    const got = standing(state)
+    expect([got.unread, got.left, [...got.ports]]).toEqual([[], 2, [4321]])
+    const { f } = stop(state)
+    expect(f.out.filter((t) => t.includes('note:'))).toEqual(["stop-server: note: 2 folder(s) under the temp folder in the watchman's list of repos left out (gone, or their settings cannot be read)\n"])
+    expect(f.err.join('')).not.toContain('cannot be read')
+  })
+  it('B-12: a readable temp-folder repo counts as in 1.9.7: its standing port still refuses', () => {
+    const { code, f } = stop(stateWith({ live: [kept], test: [bare] }), 4321)
+    expect([code, f.killed, f.err]).toEqual([1, [], ['stop-server: port 4321 is a standing service: nothing stopped\n']])
+  })
+  it('another folder whose settings cannot be read still refuses, naming the folder (escaped) and the fix', () => {
+    const state = stateWith({ elsewhere: ['/'] }) // the root folder: not under the temp folder, no settings to read
+    expect(standing(state)).toMatchObject({ unread: ['repo elsewhere'], left: 0 })
+    const { code, f } = stop(state)
+    expect([code, f.killed]).toEqual([1, []])
+    expect(f.err).toEqual([`stop-server: the settings of repo elsewhere at / cannot be read: restore its .saen/process.json, or remove the folder from ${join(state, 'watchman', 'repos.json')}; nothing stopped\n`])
+  })
+  it('B-6: /tmp/../<a folder outside> is not a temp folder; a link in the temp folder to a folder outside is not either', () => {
+    expect(S.underTemp('/tmp/../home/someone/repo')).toBe(false)
+    expect(S.underTemp('/tmp/../tmp/x')).toBe(true)
+    expect(S.underTemp(join(root, 'no', 'such', 'folder'))).toBe(true)
+    expect(S.underTemp(bare)).toBe(true)
+    symlinkSync('/', join(root, 'link-out'))
+    expect(S.underTemp(join(root, 'link-out'))).toBe(false)
+    expect(S.underTemp(join(root, 'link-out', 'gone-folder'))).toBe(false)
+    expect(standing(stateWith({ out: [join(root, 'link-out')] }))).toMatchObject({ unread: ['repo out'], left: 0 })
+  })
+})

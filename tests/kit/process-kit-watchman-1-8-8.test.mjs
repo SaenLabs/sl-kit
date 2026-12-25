@@ -277,13 +277,14 @@ const LOCK_ENTRY = { matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', 
 const launcher = (args) => ({ hooks: [{ type: 'command', command: `node "\${SAEN_STATE_DIR:-$HOME/.saen-kit}/guard/.saen/agent-lock-launch.mjs" ${args}` }] })
 const WATCH = { matcher: '*', ...launcher('watch') }
 const CONFIG = { matcher: 'user_settings|project_settings|local_settings', ...launcher('config') }
-const LOCK_USER = { PreToolUse: [LOCK_ENTRY, WATCH], PostToolUse: [WATCH], PostToolUseFailure: [WATCH], ConfigChange: [CONFIG] }
+const NOTICE = { matcher: 'startup|resume', ...launcher('notice 2>/dev/null || exit 0') } // 1.9.8 (119.18): the session notice
+const LOCK_USER = { PreToolUse: [LOCK_ENTRY, WATCH], PostToolUse: [WATCH], PostToolUseFailure: [WATCH], ConfigChange: [CONFIG], SessionStart: [NOTICE] }
 
 describe('DW-7 hooks-missing uses the hooks.mjs survey', () => {
   const lock = (user) => driftOf({ hooks: { UserPromptSubmit: [entry('session-guard.mjs')], Stop: [entry('session-guard.mjs')], SessionStart: [entry('session-guard.mjs')] }, user })
   it('an entry only in the user file is not missing; one in no file is', async () => {
     const without = (await lock()).filter((f) => f.rule === 'hooks-missing')
-    expect(without.map((f) => f.action)).toEqual(['missing: PreToolUse (agent-lock.mjs), PreToolUse (agent-lock-launch.mjs), PostToolUse (agent-lock-launch.mjs), PostToolUseFailure (agent-lock-launch.mjs), ConfigChange (agent-lock-launch.mjs)'])
+    expect(without.map((f) => f.action)).toEqual(['missing: PreToolUse (agent-lock.mjs), PreToolUse (agent-lock-launch.mjs), PostToolUse (agent-lock-launch.mjs), PostToolUseFailure (agent-lock-launch.mjs), ConfigChange (agent-lock-launch.mjs), SessionStart (agent-lock-launch.mjs)'])
     const withUser = (await lock(LOCK_USER)).filter((f) => f.rule === 'hooks-missing')
     expect(withUser).toEqual([])
   })

@@ -342,13 +342,14 @@ describe('DW-8: 1.8.4 on an epic branch only, and a shallow clone', () => {
     git(t.root, ['switch', '-q', 'main'])
     expect(t.verdict()).toMatchObject({ allowed: true })
   })
-  it('a shallow clone, where git cannot show the first 1.8.4 commit: mockups needed', () => {
+  it('a shallow clone, where git cannot show the first 1.8.4 commit: mockups needed; and (119.8, ruling R18) the 1.9.8 rules: the Ready record is refused, naming the shallow clone', () => {
     const t = mockLab({ links: [], mockups: {}, kitAt: null })
     commitAt(t.root, { [LOCK]: lockOf('1.8.3') }, '2026-12-06T00:00:00Z', 'kit 1.8.3')
     const clone = join(t.base, 'clone')
     git(t.base, ['clone', '-q', '--depth', '1', `file://${t.root}`, clone])
     const verdict = A.gate({ repo: clone, story: '12.1', transcriptPath: t.words() }, SYSTEM)
-    expect(verdict.lines).toEqual([NO_MOCKUP])
+    expect(verdict.allowed).toBe(false)
+    expect(verdict.lines).toEqual([NO_MOCKUP, expect.stringMatching(/^approvals: Ready to implement: not counted \(under the 1\.9\.8 rules because this is a shallow clone: git cannot show when the kit adopted 1\.9\.8\): the Ready gate at its commit [0-9a-f]{12} has \d+ problem\(s\): /)])
   })
 })
 
@@ -438,7 +439,7 @@ describe('DW-15 (R7): each question-and-answer pair of one box is its own answer
     const t = lab({ text: readme({ ...words, ui: 'yes go ahead with it' }), stories: SCREENS })
     const log = write(join(t.base, 'logs', `${S1}.jsonl`), [ask('q1', 1),
       box('q1', [['Approve the plan and the mockups?', 'Approve the revised plan'], ['Anything else?', 'yes go ahead with it']], 2), typed(READY_WORDS, 3)])
-    expect(t.gate(log).lines).toEqual(['approvals: UI approved: the owner message holds no "screen", "mockup" or "ui", nor does the question it answers'])
+    expect(t.gate(log).lines).toEqual(['approvals: UI approved: the owner message holds no "screen", "mockup" or "ui", nor does the question it answers; UI approved takes "screen", "mockup" or "ui" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)']) // 119.19 DW-5
   })
   it('in the order of the box: the mockups pair before the plan pair is before the plan approval', () => {
     const t = lab({ text: readme(words), stories: SCREENS })

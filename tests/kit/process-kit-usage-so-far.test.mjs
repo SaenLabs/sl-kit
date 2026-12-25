@@ -31,8 +31,8 @@ const SESSION = '0a1b2c3d-1111-4222-8333-444455556666'
 const OTHER = '0a1b2c3d-9999-4222-8333-444455556666'
 const MODEL = 'claude-opus-x'
 const NOW = '2026-12-11T12:00:00.000Z'
-const TODAY_KEYS = ['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead',
-  'cacheWrite', 'minutes', 'start', 'end']
+const TODAY_KEYS = ['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'models', 'inTokens', 'outTokens', 'cacheRead',
+  'cacheWrite', 'minutes', 'start', 'end'] // models: kit 1.9.8 (119.18)
 
 const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
 const GIT_PATH = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()

@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BIN, cleanup, makeRepo, scratch, sha, sync, LOCK } from '../fixtures/cli/helpers.mjs'
@@ -288,5 +288,88 @@ describe('THE CONFIG CHANGE: a reload that would change the hooks of a running s
       writeFileSync(local, `${JSON.stringify({ disableAllHooks: true })}\n`)
       expect(config('local_settings', state, 'another-session').status).toBe(2)
     })
+  })
+})
+
+describe('story 119.18 DW-1: THE NOTICE, a session where the kit is not loaded is told so in one line', () => {
+  const LAUNCHER = join(KIT, 'guard', '.saen', 'agent-lock-launch.mjs')
+  const g2 = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })
+  const LINE = (folder) => `process kit: not loaded here (${folder} has no .saen/process.json up its tree): no guards, no sl- agents, no token log; open the session in the epic's worktree\n`
+  /** A fixture home and state folder; `repos`: the watchman's known repos ({ id: [folders] }). */
+  function place(repos = null) {
+    const base = realpathSync(scratch('launch-notice-'))
+    const [home, state] = [join(base, 'home'), join(base, 'state')]
+    mkdirSync(home)
+    if (repos !== null) {
+      mkdirSync(join(state, 'watchman'), { recursive: true })
+      writeFileSync(join(state, 'watchman', 'repos.json'), JSON.stringify(repos))
+    }
+    return { base, home, state }
+  }
+  /** The launcher's notice for a hook input whose cwd is `cwd` (or `input` as given). */
+  const notice = (p, cwd, input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: SESSION, cwd })) =>
+    spawnSync(process.execPath, [LAUNCHER, 'notice'], { cwd: p.base, env: { ...ENV, HOME: p.home, SAEN_STATE_DIR: p.state }, input, encoding: 'utf8', timeout: 20_000 })
+  const said = (r) => [r.status, r.stdout, r.stderr]
+
+  it('the home folder: the line, exit 0; B-2: a cwd that is a link to the home folder is resolved and gets it too', () => {
+    const p = place()
+    expect(said(notice(p, p.home))).toEqual([0, LINE(p.home), ''])
+    symlinkSync(p.home, join(p.base, 'link-home'))
+    expect(said(notice(p, join(p.base, 'link-home')))).toEqual([0, LINE(p.home), ''])
+  })
+
+  it('B-1: a session in a subfolder of a kit repo: nothing; the home folder holding .saen/process.json: nothing', () => {
+    const p = place()
+    mkdirSync(join(p.home, 'kit-repo', '.saen'), { recursive: true })
+    writeFileSync(join(p.home, 'kit-repo', '.saen', 'process.json'), '{}')
+    mkdirSync(join(p.home, 'kit-repo', 'src', 'deep'), { recursive: true })
+    expect(said(notice(p, join(p.home, 'kit-repo', 'src', 'deep')))).toEqual([0, '', ''])
+    expect(said(notice(p, join(p.home, 'kit-repo')))).toEqual([0, '', ''])
+    mkdirSync(join(p.home, '.saen'))
+    writeFileSync(join(p.home, '.saen', 'process.json'), '{}')
+    expect(said(notice(p, p.home))).toEqual([0, '', ''])
+  })
+
+  it('a folder inside, or holding, a listed repo with no kit: the line; a folder that is neither, or not the home: nothing', () => {
+    const outer = realpathSync(scratch('launch-notice-listed-'))
+    const repo = join(outer, 'copy')
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    const p = place({ 'repo-a': [repo] })
+    expect(said(notice(p, join(repo, 'src')))).toEqual([0, LINE(join(repo, 'src')), ''])
+    expect(said(notice(p, repo))).toEqual([0, LINE(repo), ''])
+    expect(said(notice(p, outer))).toEqual([0, LINE(outer), '']) // it holds the listed folder
+    const other = realpathSync(scratch('launch-notice-other-'))
+    expect(said(notice(p, other))).toEqual([0, '', ''])
+    expect(said(notice(place(), other))).toEqual([0, '', '']) // no repos list at all
+  })
+
+  it('B-9: a worktree of a listed repo kept outside the listed folder, with no kit: the line (its .git file names the repo\'s git folder)', () => {
+    const repo = realpathSync(scratch('launch-notice-main-'))
+    writeFileSync(join(repo, 'README.md'), 'x\n')
+    expect(g2(repo, 'init', '-q', '-b', 'main').status).toBe(0)
+    expect(g2(repo, 'add', '-A').status).toBe(0)
+    expect(g2(repo, 'commit', '-qm', 'one').status).toBe(0)
+    const tree = join(realpathSync(scratch('launch-notice-wt-')), 'wt')
+    expect(g2(repo, 'worktree', 'add', '-q', '-b', 'side', tree).status).toBe(0)
+    mkdirSync(join(tree, 'sub'))
+    const p = place({ 'repo-a': [repo] })
+    expect(said(notice(p, join(tree, 'sub')))).toEqual([0, LINE(join(tree, 'sub')), ''])
+    // the same worktree with the repo not listed: nothing
+    expect(said(notice(place({ 'repo-b': [realpathSync(scratch('launch-notice-x-'))] }), tree))).toEqual([0, '', ''])
+  })
+
+  it('an input it cannot read (not JSON, over 1 MiB, no cwd, a relative or missing cwd): nothing, exit 0', () => {
+    const p = place()
+    expect(said(notice(p, null, 'not json'))).toEqual([0, '', ''])
+    expect(said(notice(p, null, JSON.stringify({ cwd: p.home, pad: 'x'.repeat(1 << 20) })))).toEqual([0, '', ''])
+    expect(said(notice(p, null, JSON.stringify({ hook_event_name: 'SessionStart' })))).toEqual([0, '', ''])
+    expect(said(notice(p, 'home'))).toEqual([0, '', ''])
+    expect(said(notice(p, join(p.home, 'gone')))).toEqual([0, '', ''])
+  })
+
+  it('the launcher still imports no kit file: node built-ins only', () => {
+    const imports = [...readFileSync(LAUNCHER, 'utf8').matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
+    expect(imports.length).toBeGreaterThan(0)
+    expect(imports.every((name) => name.startsWith('node:'))).toBe(true)
   })
 })

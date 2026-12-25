@@ -115,7 +115,7 @@ const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const HEX64 = /^[0-9a-f]{64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/ // as broker.mjs takes --what
+const WHAT = /^[A-Za-z0-9 ._()-]{1,64}$/ // as broker.mjs takes --what
 const SIGNAL = /^SIG[A-Z0-9]{1,12}$/
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 // eslint-disable-next-line no-control-regex
@@ -469,7 +469,7 @@ export async function main(args, system = SYSTEM) {
   }
   for (const { record: r, line } of records) {
     const state = skips.get(sha256(line))
-    const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}` +
+    const facts = r.kind === 'release-run' ? `${r.version} ${r.run} ${r.clean ? 'clean' : 'dirty'} result ${r.what}` : `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}` +
       (r.kind === 'full-run' ? ` result ${r.what}` : '')
     const shown = state === undefined ? 'skips: not checked (no skip line)' : `skips ${state}`
     system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts} ${shown}\n`)

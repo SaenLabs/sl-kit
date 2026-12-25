@@ -49,7 +49,7 @@ Stories are **specs written for AI agents to execute**. Humans approve scope and
 | Write the brief (`BRIEF.md`) | AI writes it first; the owner's plan answer approves it with the stories and the batch plan | Goal, scope, research conclusions, mockups or spec |
 | Plan epic + write story files | AI drafts the stories before asking; the owner's plan answer approves brief, stories and batch plan together; then the mockups where a story has screens; then "Ready to implement?" (at most three asks) | Scope, dependencies, Done-When criteria, each story's model |
 | Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, a test for every Done When (written, and run once with the story's other new or changed tests) |
-| Automated checks | AI, locally: `commands.verifyCommit` before a commit, one batch check per batch merge, the fail-before run and one full run on the final commit before the PR (`docs/WORKFLOW.md`, "Check order") | The repo's own checks |
+| Automated checks | AI, locally: `commands.verifyCommit` before a commit, one batch check per batch merge, and before the PR the fail-before run, the batch check on the final commit and the release entries; the full run is the release's (1.9.7: the PR's) (`docs/WORKFLOW.md`, "Check order") | The repo's own checks |
 | Functional verification | AI (browser automation where the repo has it) | Feature works end to end, no console errors |
 | Experiential verification | Human | Polish, feel, real devices, copy that reads naturally |
 | PR review | Human + review agents | Security, scope discipline, regressions |
@@ -203,8 +203,8 @@ Where the repo has `platform-concerns.json` (in `.saen/`) and its own pre-push s
 files, so editing an older story never triggers it.
 
 **Must pass (all stories):** this block is authored once, in `docs/epics/_story-template.md` under `## Done When`.
-Copy it verbatim from there instead of retyping it; it names `commands.verifyCommit` and `commands.verifyPr` rather
-than any fixed command, which is what makes it portable.
+Copy it verbatim from there instead of retyping it; it names `commands.verifyCommit` rather than any fixed command,
+which is what makes it portable.
 
 **The one section the template does not pre-print, and must not.** At each merge, the coordinator's READY check
 (`docs/WORKFLOW.md` § 2 step 4) appends a top-level `## Verification Report` heading with its results, committed on
@@ -252,8 +252,9 @@ claim.
 A repo with an extra layer (one a distributor adds to this kit): the gates an epic must satisfy are in the rules file
 that layer adds.
 
-Every repo: a worker's commit passes `commands.verifyCommit`, and a PR waits until the fail-before run and the one full
-run on the final commit have passed (`docs/WORKFLOW.md`, "Check order"). The repo's own hooks and CI, and
+Every repo: a worker's commit passes `commands.verifyCommit`, and a PR waits until the fail-before run, a green batch
+check on the final commit and the release entries are there; the full run is the release's (1.9.7: the PR waits for one
+full run on the final commit) (`docs/WORKFLOW.md`, "Check order"). The repo's own hooks and CI, and
 any gate list of its own, are described in its product rules file.
 
 ---

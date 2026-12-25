@@ -535,7 +535,7 @@ What else the command guard refuses, each with one fixed line (one line when pri
 - git with hooks off, other than in the exact forms of the kit's PR skills.
 
 ```
-command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern
+command-guard: stop processes by PID or port: node .saen/stop-server.mjs <port>, kill <pid> or pkill -P <pid>. A name or pattern
 also matches other sessions. An alert is not permission to stop a process: stop only what you started.
 command-guard: a program this guard checks must not be redefined as a function or an alias.
 command-guard: the text given to a shell cannot be read. Run the command directly.

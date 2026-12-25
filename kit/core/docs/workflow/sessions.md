@@ -40,7 +40,9 @@ decision.
    - `PreToolUse`, the ask guard (`.saen/ask-guard.mjs`): without it the worker's question is not refused. Its entry
      is wanted in every mode, since it also refuses a question the owner already answered;
    - `UserPromptSubmit`, `Stop` and `SessionStart` (matcher `clear|compact`), the session guard
-     (`.saen/session-guard.mjs`): the id line, the stage lines and the notices.
+     (`.saen/session-guard.mjs`): the id line, the stage lines and the notices;
+   - beside them, in the user's own settings: a `SessionStart` notice (matcher `startup|resume`) that says when a
+     session is opened where the kit is not loaded (`docs/workflow/two-machines.md`).
 
    In `pair` mode the watchman's daily hook check names each entry, and each tool of a matcher, that is missing.
    `node .saen/hooks.mjs check` lists them too, and the owner runs `node .saen/hooks.mjs add` in a terminal.

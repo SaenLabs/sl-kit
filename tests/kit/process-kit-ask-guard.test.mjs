@@ -503,3 +503,116 @@ describe('110.14 DW-7 a log of 64 MiB (recorded timing, not pinned)', () => {
     expect(warm).toEqual([2, '', ASKED(1)])
   }, 60_000)
 })
+
+// ── story 119.8 DW-5, DW-8 and B-7: the Ready question under the 1.9.8 rules ──
+
+describe('119.8 DW-5: "Ready to implement?" waits for the Ready gate', () => {
+  const READY_Q = 'Epic 7: Ready to implement?'
+  const readyLab = () => {
+    const dir = lab({ mode: 'single' })
+    mkdirSync(join(dir, 'docs', 'epics', '7-seven'), { recursive: true })
+    mkdirSync(join(dir, 'docs', 'epics', '8-eight'), { recursive: true })
+    return dir
+  }
+  const dir = readyLab()
+  const ready = (question = READY_Q, extra = {}) => payload(LEAD, { tool_input: { questions: [{ question, header: 'Ready', options: [] }] }, ...extra })
+  const SEVEN = Array.from({ length: 7 }, (_, n) => `spec: STORY-7.${n + 1} Goal: a vague word: "tbd"`)
+  const gate = (lines, extra = {}) => ({ rules198: async () => true, readyLines: async () => lines, ...extra })
+
+  it('refused while readyLines prints a line for the epic: the first 5 lines and the count', async () => {
+    const [code, said] = await inProcess(dir, ready(), gate(SEVEN))
+    expect(code).toBe(2)
+    expect(said.split('\n')).toEqual([
+      'ask-guard: epic 7-seven is not ready for "Ready to implement?" (kit 1.9.8): 7 problem(s), the first 5:',
+      ...SEVEN.slice(0, 5).map((line) => `  ${line}`), 'Fix the plan (or start its design attack), then ask again', ''])
+  })
+  it('passes when readyLines prints nothing; the epic is named by its folder or "Epic <NN>"; the words may be in an option', async () => {
+    const asked = []
+    const seen = gate([], { readyLines: async (repo, epic) => (asked.push(epic), []) })
+    expect(await inProcess(dir, ready(), seen)).toEqual([0, ''])
+    expect(await inProcess(dir, ready('Is 8-eight READY  to implement?'), seen)).toEqual([0, ''])
+    const option = payload(LEAD, { tool_input: { questions: [{ question: 'Epic 7: go?', header: 'Go', options: [{ label: 'Ready to implement', description: 'yes' }] }] } })
+    expect(await inProcess(dir, option, seen)).toEqual([0, ''])
+    expect(asked).toEqual(['7-seven', '8-eight', '7-seven'])
+  })
+  it('a question that is not the Ready question is not judged here', async () => {
+    const asked = []
+    expect(await inProcess(dir, ready('Epic 7: which plan?'), gate(SEVEN, { rules198: async () => asked.push(1) }))).toEqual([0, ''])
+    expect(asked).toEqual([])
+  })
+  it('B-7: a question that names no epic, or two, is refused (name the epic)', async () => {
+    const [none, saidNone] = await inProcess(dir, ready('Ready to implement?'), gate([]))
+    expect([none, saidNone]).toEqual([2, expect.stringMatching(/names its one epic .* it names none\. Name the epic and ask again\n$/)])
+    const [two, saidTwo] = await inProcess(dir, ready('Epic 7 and 8-eight: ready to implement?'), gate([]))
+    expect([two, saidTwo]).toEqual([2, expect.stringMatching(/it names 2: 7-seven, 8-eight\./)])
+  })
+  it('B-7: asked by a subagent (an agent_id, or a subagent\'s log): refused', async () => {
+    const sub = `/nowhere/.claude/projects/-work-app/${LEAD}/subagents/agent-a1.jsonl`
+    for (const extra of [{ agent_id: 'a1' }, { transcript_path: sub }]) {
+      const [code, said] = await inProcess(dir, ready(READY_Q, extra), gate([]))
+      expect([code, said], JSON.stringify(extra)).toEqual([2, expect.stringMatching(/only the main session asks the owner "Ready to implement\?"/)])
+    }
+  })
+  it('M15: fails closed: a rules switch or gate that cannot load or answer refuses, with the reason', async () => {
+    const broken = await inProcess(dir, ready(), gate([], { rules198: async () => { throw new Error('no such module') } }))
+    expect(broken).toEqual([2, expect.stringMatching(/the Ready question cannot be judged \(no such module\); it is refused/)])
+    const odd = await inProcess(dir, ready(), gate(null))
+    expect(odd[0]).toBe(2)
+  })
+
+  describe('when readyLines throws', () => {
+    const THROWS = { readyLines: async () => { throw new Error('the review store cannot be read') } }
+    const now = Date.parse('2026-12-10T06:30:00.000Z') // typed() writes at 06:02
+    const logged = []
+    const pass = (extra = {}) => gate([], { ...THROWS, now: () => now, logPass: async (epic, m) => (logged.push([epic, m.text]), true), ...extra })
+    it('refused with the error', async () => {
+      const [code, said] = await inProcess(dir, ready(READY_Q, { transcript_path: sessionLog([]) }), pass())
+      expect(code).toBe(2)
+      expect(said).toMatch(/the Ready gate cannot be judged for epic 7-seven \(the review store cannot be read\); the question is refused/)
+    })
+    it('an owner message within the hour holding "ask ready anyway" and naming the epic passes it, logged', async () => {
+      const path = sessionLog([typed('ask ready anyway for epic 7, please')])
+      expect(await inProcess(dir, ready(READY_Q, { transcript_path: path }), pass())).toEqual([0, ''])
+      expect(logged).toEqual([['7-seven', 'ask ready anyway for epic 7, please']])
+    })
+    it('not over an hour later, not for another epic, not from a peer\'s text, and not when the pass cannot be logged', async () => {
+      const path = sessionLog([typed('ask ready anyway for epic 7')])
+      expect((await inProcess(dir, ready(READY_Q, { transcript_path: path }), pass({ now: () => now + 60 * 60 * 1000 })))[0]).toBe(2)
+      expect((await inProcess(dir, ready(READY_Q, { transcript_path: sessionLog([typed('ask ready anyway for epic 8')]) }), pass()))[0]).toBe(2)
+      expect((await inProcess(dir, ready(READY_Q, { transcript_path: sessionLog([typed('ask ready anyway, epic 7', { kind: 'peer' })]) }), pass()))[0]).toBe(2)
+      const unlogged = await inProcess(dir, ready(READY_Q, { transcript_path: path }), pass({ logPass: async () => false }))
+      expect(unlogged).toEqual([2, expect.stringMatching(/an owner pass was found, but it cannot be logged/)])
+    })
+  })
+})
+
+describe('119.8 DW-8 and R6: the hook itself, with the kit\'s own modules', () => {
+  /** A repo with the whole core layer and the guard in .saen/, kit lock `version` on main, and a loose epic 7. */
+  function kitLab(version) {
+    const dir = join(temp(), 'repo')
+    mkdirSync(join(dir, '.saen'), { recursive: true })
+    for (const name of readdirSync(join(KIT, 'core', '.saen')).filter((n) => n.endsWith('.mjs'))) {
+      copyFileSync(join(KIT, 'core', '.saen', name), join(dir, '.saen', name))
+    }
+    copyFileSync(SOURCE, join(dir, '.saen', 'ask-guard.mjs'))
+    put(dir, '.saen/process.json', JSON.stringify({ sessions: { mode: 'single' } }))
+    put(dir, '.saen/process-kit.lock.json', JSON.stringify({ schemaVersion: 1, kitVersion: version, layers: ['core'], files: {} }))
+    put(dir, 'docs/epics/7-seven/README.md', '# Epic 7\n')
+    put(dir, 'docs/epics/7-seven/stories/STORY-7.1-a.md', '# STORY-7.1\n\n**Model**: sonnet\n\n## Goal\n\nIt, TBD.\n')
+    git(dir, 'init', '-q', '-b', 'main')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'kit')
+    return dir
+  }
+  const question = payload(LEAD, { tool_input: { questions: [{ question: 'Epic 7: Ready to implement?' }] } })
+  it('under 1.9.8 the hook refuses the Ready question and names the spec problems and the missing design attack', () => {
+    const [code, out, err] = hook(kitLab('1.9.8'), question, STATE)
+    expect([code, out]).toEqual([2, ''])
+    expect(err).toMatch(/^ask-guard: epic 7-seven is not ready for "Ready to implement\?" \(kit 1\.9\.8\): \d+ problem\(s\)/)
+    expect(err).toContain('spec: STORY-7.1 Risk: no **Risk**: line')
+    expect(err).toContain('spec: STORY-7.1 Goal: a vague word: "tbd"')
+  })
+  it('under 1.9.7 (no default ref with a 1.9.8 lock) the same question passes', () => {
+    expect(hook(kitLab('1.9.7'), question, STATE)).toEqual(PASS)
+  })
+})

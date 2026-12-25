@@ -3,7 +3,7 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by watchman.mjs; it
 // has no command line, and importing it runs nothing. It uses Node built-ins and the kit's review-gate.mjs,
-// review-record.mjs, check-records.mjs, watchman-rules.mjs and watchman-version.mjs. It writes no file and starts no
+// review-store.mjs, check-records.mjs, watchman-rules.mjs and watchman-version.mjs. It writes no file and starts no
 // program of its own: it reads the review store and the check records of each known repo, the broker's event log
 // (the pass's broker-log.mjs history), and git through the pass's read-only git (rev-parse, cat-file, merge-base) and
 // review-gate.mjs reviewRule (which only reads: symbolic-ref, for-each-ref, cat-file, ls-tree, rev-parse, merge-base,
@@ -35,7 +35,7 @@ import { lstatSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { integrationName, reviewRule } from './review-gate.mjs'
-import { readLines, reviewsOf, STALE_MS } from './review-record.mjs'
+import { readLines, reviewsOf, STALE_MS } from './review-store.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { behind } from './watchman-rules.mjs'
 import { installedVersion } from './watchman-version.mjs'

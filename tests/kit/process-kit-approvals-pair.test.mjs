@@ -326,7 +326,7 @@ describe('109 live gate O4: which README holds the records', () => {
 })
 
 describe('109.5 DW-7: single mode, and a mode that cannot be known', () => {
-  const lockOf = (names) => ({ files: Object.fromEntries(names.map((n) => [`.saen/${n}.mjs`, 'sha256-x'])) })
+  const lockOf = (names) => ({ kitVersion: '1.9.7', files: Object.fromEntries(names.map((n) => [`.saen/${n}.mjs`, 'sha256-x'])) })
   it('single mode: a record\'s session is found in any folder of the repo\'s worktrees; twice is refused', () => {
     for (const mode of ['single', null]) {
       const t = approved({ mode })

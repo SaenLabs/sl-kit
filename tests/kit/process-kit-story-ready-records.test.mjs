@@ -440,6 +440,111 @@ describe('R14 M4: a second Done When section, and a network call with Live servi
   })
 })
 
+// ── story 119.12 DW-4: the token log of the epic tree ────────────────────────
+
+describe('story 119.12 DW-4: the token line is read from the epic tree, then the top folder, and READY names the file', () => {
+  const HOOK = { hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: 'node .saen/agent-runs.mjs' }] }] } }
+  const KIT_LOCK = { schemaVersion: 1, kitVersion: '1.9.7', layers: ['core', 'guard'], files: { '.saen/agent-runs.mjs': 'x' } }
+  const LOG = `docs/epics/${FOLDER}/_evidence/agent-runs.jsonl`
+  const hookLine = { time: '2026-12-24T10:00:00Z', agentId: 'a1', agentType: 'sl-builder', stage: 'build', story: '12.1',
+    model: 'claude-x', inTokens: 1, outTokens: 2, cacheRead: 3, cacheWrite: 4, minutes: 1 }
+  const handLine = { date: '2026-12-24', story: '12.1', stage: 'build', model: 'claude-x', tokens: 10, minutes: 1, kind: 'agent', note: 'by hand' }
+  const ADD = 'the token hook wrote none (see its stderr line), add it by hand with a note'
+  let RR
+  beforeAll(async () => {
+    RR = await import(pathToFileURL(RULES).href)
+  })
+
+  /**
+   * A repo whose origin/main holds `integrationBranch: committed`, the token hook and its settings entry; the main
+   * worktree has no .saen/process.json on disk (unless `mainFile`); the epic tree is a worktree on epic/12 and the story
+   * worktree one on story/12.1-a cut from it, with the ticked story committed.
+   */
+  function treeLab({ committed = 'epic/{NN}', mainFile = null } = {}) {
+    const base = temp('kit-ready-tree-')
+    const [home, main, epic, storyTree] = ['home', 'main', 'epic', 'story'].map((name) => join(base, name))
+    mkdirSync(main)
+    const git = (cwd, ...args) => {
+      const who = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+      const r = spawnSync('git', [...who, ...args], { cwd, env: { ...ENV, HOME: home }, encoding: 'utf8' })
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+    const put = (root, files) => {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true })
+        writeFileSync(join(root, path), typeof text === 'string' ? text : JSON.stringify(text))
+      }
+    }
+    const settings = { schemaVersion: 1, layers: ['core', 'guard'], integrationBranch: committed }
+    put(main, { 'README.md': 'readme\n', '.saen/process.json': settings, '.saen/agent-runs.mjs': '// the hook\n',
+      '.saen/process-kit.lock.json': KIT_LOCK, '.claude/settings.json': HOOK, [STORY]: storyText(BASE_ITEMS) })
+    git(main, 'init', '-q', '-b', 'main')
+    git(main, 'add', '-A')
+    git(main, 'commit', '-q', '-m', 'plan')
+    const origin = temp('kit-ready-origin-')
+    git(origin, 'init', '-q', '--bare')
+    git(main, 'remote', 'add', 'origin', origin)
+    git(main, 'push', '-q', 'origin', 'main')
+    git(main, 'worktree', 'add', '-q', '-b', 'epic/12', epic, 'main')
+    git(main, 'worktree', 'add', '-q', '-b', 'story/12.1-a', storyTree, 'epic/12')
+    put(storyTree, { 'src/x.mjs': 'export const x = 1\n', [STORY]: storyText(TIP_ITEMS) })
+    git(storyTree, 'add', '-A')
+    git(storyTree, 'commit', '-q', '-m', 'story')
+    rmSync(join(main, '.saen', 'process.json'))
+    if (mainFile !== null) put(main, { '.saen/process.json': { ...settings, integrationBranch: mainFile } })
+    const log = (root, lines) => put(root, { [LOG]: lines.map((l) => JSON.stringify(l)).join('\n') + '\n' })
+    const system = { ...RR.SYSTEM, stateDir: () => join(base, 'state'), hooks: { home: () => home }, collect: () => ({ ok: true }), env: {} }
+    const found = () => RR.readyFindings({ top: storyTree, storyPath: join(storyTree, STORY), base: 'epic/12', testFiles: [] }, system)
+    const tokens = () => {
+      const got = found()
+      return [...got.lines, ...got.notes].filter((l) => /token line/.test(l))
+    }
+    return { main, epic, story: storyTree, log, tokens, found }
+  }
+  const none = (files) => `story-ready: no token line: 12.1 has no build line in ${files}; ${ADD}`
+
+  it('a main worktree with no settings and a custom integrationBranch on origin/main: the epic tree\'s log is read', () => {
+    const t = treeLab()
+    t.log(t.epic, [hookLine])
+    expect(t.tokens()).toEqual([])
+  })
+
+  it('the main worktree\'s log is not read when the epic tree is found (1.9.7 read it)', () => {
+    const t = treeLab()
+    t.log(t.main, [hookLine])
+    expect(t.tokens()).toEqual([none(`${join(t.epic, LOG)} or ${LOG}`)])
+  })
+
+  it('then the top folder; with no line, READY names each file it read', () => {
+    const t = treeLab()
+    t.log(t.story, [hookLine])
+    expect(t.tokens()).toEqual([])
+    const empty = treeLab()
+    expect(empty.tokens()).toEqual([none(`${join(empty.epic, LOG)} or ${LOG}`)])
+  })
+
+  it('a hand-written line: READY names the file it was read from, the epic tree\'s first', () => {
+    const t = treeLab()
+    t.log(t.epic, [handLine])
+    t.log(t.story, [{ ...hookLine, story: '12.2' }, handLine])
+    expect(t.tokens()).toEqual([`story-ready: the token line of 12.1 is hand-written, with a note (${join(t.epic, LOG)} line 1)`])
+    const top = treeLab()
+    top.log(top.story, [{ ...hookLine, story: '12.2' }, handLine])
+    expect(top.tokens()).toEqual([`story-ready: the token line of 12.1 is hand-written, with a note (${LOG} line 2)`])
+  })
+
+  it('B-6: an integrationBranch with no {NN} on the default branch: the main worktree\'s file, then the default name', () => {
+    const disk = treeLab({ committed: 'epic-twelve', mainFile: 'epic/{NN}' })
+    disk.log(disk.epic, [hookLine])
+    expect(disk.tokens()).toEqual([])
+    // neither names a branch with {NN}: the default name, which epic/12 does not fit, so the main worktree is read
+    const neither = treeLab({ committed: 'epic-twelve' })
+    neither.log(neither.epic, [hookLine])
+    expect(neither.tokens()).toEqual([none(`${join(neither.main, LOG)} or ${LOG}`)])
+  })
+})
+
 // ── DW-9: sizes ──────────────────────────────────────────────────────────────
 
 describe('DW-9: the two files stay within the size limits', () => {

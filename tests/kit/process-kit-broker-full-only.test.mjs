@@ -263,6 +263,78 @@ describe('118 fix: the review labels of a full run, and the prod reserve in the 
   })
 })
 
+describe('119 batch 2 fix (R24): the 1.9.8 release and ruled labels, and class release', () => {
+  const REVIEW = 'r0123456789ab'
+  const HEX = 'deadbeef'
+  /** The labels full-run-rule.mjs labelOf gives this run: release with and without a review, ruled three ways. */
+  async function labels(run = RUN) {
+    const { labelOf } = await load(CORE, 'full-run-rule.mjs')
+    const ruled = { kind: 'ruled', ruling: { hex: HEX } }
+    return [
+      ['release', labelOf({ kind: 'release', version: '1.9.8' }, { review: REVIEW }, run)],
+      ['release', labelOf({ kind: 'release', version: '1.9.8' }, { review: null }, run)],
+      ['release', labelOf({ kind: 'release', version: '10.12.3-rc.1' }, { review: REVIEW }, run)],
+      ['final', labelOf(ruled, { review: REVIEW }, run)],
+      ['final', labelOf(ruled, { review: 'no-review' }, run)],
+      ['final', labelOf(ruled, { review: null }, run)],
+    ]
+  }
+  it('labelOf gives each shape, the run id cut from its end only where 64 asks for it', async () => {
+    expect((await labels()).map(([, what]) => what)).toEqual([
+      `${RUN} rel 1.9.8 rv 01234567`, `${RUN} rel 1.9.8`, `${RUN.slice(0, 35)} rel 10.12.3-rc.1 rv 01234567`,
+      `${RUN.slice(0, 36)} rv 01234567 ruling ${HEX}`, `${RUN.slice(0, 38)} no-review ruling ${HEX}`, `${RUN} ruling ${HEX}`,
+    ])
+  })
+  it('a going run\'s release or final lease with each label is a full check, through runOfLabel and the broker', async () => {
+    const full = await load(CORE, 'broker-full-only.mjs')
+    for (const [cls, what] of await labels()) {
+      expect(full.runOfLabel(what), what).toBe(what.split(' ')[0])
+      const state = temp('kit-full-only-state-')
+      writeCheck(state)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, { class: cls, what }) } })
+      expect(await starts(l, '--', 'npm', 'run', 'e2e'), `${cls} ${what}`).toBe(0)
+    }
+  })
+  it('the old labels still work under class release too', async () => {
+    for (const what of [RUN, `${RUN} review ${REVIEW}`, `${RUN} no-review`]) {
+      const state = temp('kit-full-only-state-')
+      writeCheck(state)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, { class: 'release', what }) } })
+      expect(await starts(l, '--', 'npm', 'run', 'e2e'), what).toBe(0)
+    }
+  })
+  it('a builder lease with such a label is not a full check', async () => {
+    for (const [, what] of await labels()) {
+      const state = temp('kit-full-only-state-')
+      writeCheck(state)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, { class: 'builder', what }) } })
+      expect(await l.run('run', '--', 'npm', 'run', 'e2e'), what).toBe(2)
+      expect(l.spawned).toEqual([])
+    }
+  })
+  it('a cut run id that starts no going run, cut before its time, or a run that ended, is not; nor a bent rest', async () => {
+    const full = await load(CORE, 'broker-full-only.mjs')
+    const other = 'w0123456789ab-20261214T120000001-0123abcd' // one millisecond on: a cut label of RUN does not start it
+    for (const what of [`${RUN.slice(0, 36)} rv 01234567 ruling ${HEX}`, `${RUN.slice(0, 38)} no-review ruling ${HEX}`]) {
+      const state = temp('kit-full-only-state-')
+      writeCheck(state, { run: other })
+      expect(await lab({ state, env: { SAEN_LEASE: writeLease(state, { what }) } }).run('run', '--', 'npm', 'run', 'e2e'), what).toBe(2)
+      const ended = temp('kit-full-only-state-')
+      writeCheck(ended, { result: true })
+      expect(await lab({ state: ended, env: { SAEN_LEASE: writeLease(ended, { what }) } }).run('run', '--', 'npm', 'run', 'e2e'), what).toBe(2)
+    }
+    for (const what of [`${RUN.slice(0, 31)} ruling ${HEX}`, `${RUN.slice(0, 14)} ruling ${HEX}`, `w ruling ${HEX}`, `${RUN} ruling ${HEX.slice(0, 7)}`,
+      `${RUN} rel 1.9 rv 01234567`, `${RUN} rel 1.9.8 rv 0123456`, `${RUN} rv 01234567`, `${RUN} ruling ${HEX} x`, `${RUN} no-review rv 01234567 ruling ${HEX}`,
+      `${RUN.slice(0, 36)} review ${REVIEW}`, `${RUN.slice(0, 36)} no-review`, `${RUN.slice(0, 36)}`]) {
+      expect(full.runOfLabel(what), what).toBeNull()
+    }
+    const state = temp('kit-full-only-state-') // SAEN_CUT_FILE takes a whole run id only: a cut one's folder is no run
+    writeCheck(state)
+    const near = writeCheck(state, { run: RUN.slice(0, 36) })
+    expect(await lab({ state, env: { SAEN_CUT_FILE: join(near, 'cut.json') } }).run('run', '--', 'npm', 'run', 'e2e')).toBe(2)
+  })
+})
+
 describe('DW-6: a worktree on 1.8.4 beside this version', () => {
   it('reads the leases and the queue of this version, waits for its names in the same line, and the other way round', async () => {
     const dir = temp('kit-full-only-1-8-4-')

@@ -25,8 +25,8 @@ When working on any epic story you must:
    `docs/workflow/plan.md`, "The approval gate", and rule and record the rest.
 4. **Only then implement**, batch by batch: parallel workers in their own worktrees, merged into the epic's
    integration branch, then one batch check per batch merge; builders write tests and run their own new or changed
-   test files once; the fail-before run, the reviews with their fixes, then one full run on the final commit come
-   once, before the PR. See `docs/WORKFLOW.md`, "Check order".
+   test files once; the fail-before run, the reviews with their fixes, then the batch check and release entries come
+   once, before the PR; the full run is the release's (1.9.7: the PR's). See `docs/WORKFLOW.md`, "Check order".
 5. **Update the story on completion**: check off Done When, add Issues and What Didn't Work. Never reword a Done-When
    requirement to match what was built; append evidence beneath it.
 

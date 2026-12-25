@@ -41,7 +41,8 @@ write the numbers down so the next run can be compared.
 - **End of the epic:** the fail-before run, once: the test files the epic added or changed against the base commit, with
   only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then the final review
   (and the security review where sign-in, data or money changed), recorded with `node .saen/review-record.mjs start`,
-  `done` and `fixed`; its fixes built once; then one full run on the final commit, from a clean build (the unit tests
+  `done` and `fixed`; its fixes built once; then the batch check on the final commit and the release entries, not a
+  full run (an epic under the 1.9.7 rules runs one full run on the final commit, from a clean build: the unit tests
   first, and the rule after a red run: `docs/workflow/finish-and-release.md`, "The PR's checks"). A full check with
   no done review on the same code is refused (`full-check.mjs start --no-review "<reason>"` is the logged escape).
   The walk follows. A late fix runs only the checks it touches; no review repeats.
@@ -51,11 +52,15 @@ write the numbers down so the next run can be compared.
   (`docs/workflow/finish-and-release.md`, "Final gate"). Times from a loaded run are saved with the load noted; a cut or
   killed file saves nothing. A check map saves nothing from a loaded or cut run, and writes its map for the files that
   did finish.
-- **Fix pass:** the unit tests again, then `node .saen/rerun.mjs --since <full run>` (the failed checks and the ones the
-  fix touches); no re-review. A new full run only as "The PR's checks" says.
-- **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per
-  epic, only when a guard or a hook changed.
-- **One pack and one vendor, at the end:** after the full run and the fix pass. A later re-pack only after a fix to a
+- **Fix pass:** the unit tests again, then the batch check on the final commit (under the 1.9.7 rules: `node
+  .saen/rerun.mjs --since <full run>`, the failed checks and the ones the fix touches); no re-review, except "The one
+  re-review" (finish-and-release.md). A new full run only as "The PR's checks" says. A red release run: fix, commit and
+  `release-checks.mjs start` again (`docs/workflow/finish-and-release.md` § 4).
+- **Release:** the full run, full browser walk, journeys and phone runs run once per release (`docs/WORKFLOW.md` § 4;
+  under the 1.9.7 rules a later re-vendor or release re-runs only what changed since the full run). The live-session
+  gate runs once per epic, only when a guard or a hook changed.
+- **One pack and one vendor, at the end:** after the release run and its fixes (under the 1.9.7 rules: after the final
+  full run and the fix pass). A later re-pack only after a fix to a
   packed file.
 - **A timing failure is compared with the last release before it is called load:** the same command at the previous
   release tag, three runs, their median beside the failure. "Flaky" without that comparison is not accepted.
@@ -196,8 +201,8 @@ Start every heavy run (a test suite, a build, a browser run) as
 - A selector that selects nothing fails: a run that named no test, or fewer groups than it should have, exits non-zero,
   never 0.
 - Each changed check file passes 3 times in a row. The sharded chain passes 3 times in a row. This is the speed story's
-  own proof, run inside that story; for all other work the full chain still runs once per epic, on the final commit.
-- The full chain still runs once per epic: faster, never skipped.
+  own proof, run inside that story; for all other work the full chain runs once per release (1.9.7: once per epic).
+- The full chain still runs once per release (1.9.7: once per epic): faster, never skipped.
 - Keep per-file times from full runs, so slow files are visible: the command gets `SAEN_TIMES_FILE`, and the kit saves
   each file that ran to its end, per machine (`node .saen/file-times.mjs plan|export|import`). A loaded run's times
   count (the load is noted); a cut or killed file saves nothing. The check map's rule is unchanged: nothing from a

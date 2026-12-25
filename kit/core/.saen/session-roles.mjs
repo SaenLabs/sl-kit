@@ -42,13 +42,19 @@
 // or the user's `~/.claude/settings.json`; missingHooks names each one that is not there, with the tools
 // that no matcher of it sends.
 //
+// THE EPIC TREE of epic <n> (kit 1.9.8; 119.18's token log shares this rule). Its integration branch is the first
+// `integrationBranch` with `{NN}` of: the default branch's committed `.saen/process.json` (the first ref THE MODE
+// reads), the main worktree's file, the kit's `feature/epic-{NN}-{slug}` ({NN} is <n>, zeros allowed; {slug} one path
+// part). The epic tree: the one worktree on a branch that fits; none or several: null (epicTree: the main worktree).
+//
 // Exports: SYSTEM, ID, MAX_ACTIVE, MAX_FORMER, ACTIVE, readActive(text) -> { lead: { id, since } | null, formerLeads:
 // [{ id, until }], worker: { id, since, epic } | null, problems }; activeFile(repo, system) -> { path, text, missing }
 // or { why }; readMode(repo) -> { mode, why, notes }; pairMode(repo) -> 'pair' | 'single' | 'error'; modeOf(refs);
 // sessionOfHook(payload); roleOf(active, id) -> 'lead' | 'worker' | null; roleIn(repo, root, active, id) -> the same,
 // for a session opened in `root`; findSessionLog(id, repo, system) -> { path, main } or { why };
-// busyMs(path, now); epicTree(repo, folder, system) -> the worktree path, or null; mainTree(repo) -> { path, top,
-// bare } or { why }; isIgnored(main); missingHooks(repo, system); the session guard's lines (null for none):
+// busyMs(path, now); integrationTree(repo, folder) and epicTree(repo, folder) (THE EPIC TREE above) -> the worktree
+// path, or null; mainTree(repo) -> { path, top, bare } or { why }; isIgnored(main); missingHooks(repo, system); the
+// session guard's lines (null for none):
 // promptLine(repo, payload, system), startLine(repo, payload, system), and
 // replacedLine(active, id) for a lead that was replaced.
 import { spawnSync } from 'node:child_process'
@@ -395,27 +401,29 @@ export function findSessionLog(id, repo, system = SYSTEM) {
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** The worktree on the epic's integration branch, else the main worktree; null when there is no repo. */
-export function epicTree(repo, folder) {
+/** THE EPIC TREE (above) of epic folder `folder`: the one worktree on its integration branch, else null. */
+export function integrationTree(repo, folder) {
   const main = mainTree(repo)
-  if (main.why) return null
-  const number = typeof folder === 'string' && EPIC.test(folder) ? Number(/^\d+/.exec(folder)[0]) : null
-  if (number === null) return main.path
-  let template = INTEGRATION
-  try {
-    const value = JSON.parse(readFileSync(join(main.path, SETTINGS), 'utf8')).integrationBranch
-    if (typeof value === 'string' && value.includes('{NN}')) template = value
-  } catch {
-    // no settings to read: the kit's default branch name
-  }
+  const number = !main.why && typeof folder === 'string' && EPIC.test(folder) ? Number(/^\d+/.exec(folder)[0]) : null
+  if (number === null) return null
+  const named = (read) => attempt(() => read()?.integrationBranch)
+  const template = [() => committed(main.top, defaultRefs(main.top)[0], SETTINGS), () => onDisk(main.path, SETTINGS)]
+    .map(named).find((value) => typeof value === 'string' && value.includes('{NN}')) ?? INTEGRATION
   const fits = new RegExp(`^${escape(template).replace('\\{NN\\}', `0*${number}`).replace('\\{slug\\}', '[^/]+')}$`)
   const listed = git(main.top, ['worktree', 'list', '--porcelain', '-z'])
+  const found = []
   let path = null
   for (const field of listed.ok ? listed.out.split('\0') : []) {
     if (field.startsWith('worktree ')) path = field.slice(9)
-    else if (field.startsWith('branch refs/heads/') && fits.test(field.slice(18)) && path !== null) return path
+    else if (field.startsWith('branch refs/heads/') && fits.test(field.slice(18)) && path !== null) found.push(path)
   }
-  return main.path
+  return found.length === 1 ? found[0] : null
+}
+
+/** The worktree on the epic's integration branch (integrationTree), else the main worktree; null with no repo. */
+export function epicTree(repo, folder) {
+  const main = mainTree(repo)
+  return main.why ? null : integrationTree(repo, folder) ?? main.path
 }
 
 // ── the session guard's lines ────────────────────────────────────────────────

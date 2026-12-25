@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.9.7",
+  "kitVersion": "1.9.8",
   "layers": {
     "core": {
       "files": [
@@ -54,6 +54,7 @@
         ".saen/broker-log.mjs",
         ".saen/broker-psi.mjs",
         ".saen/broker-stacks.mjs",
+        ".saen/stack-fresh.mjs",
         ".saen/broker-status.mjs",
         ".saen/story-ready.mjs",
         ".saen/watch-agent.mjs",
@@ -78,8 +79,11 @@
         ".saen/watchman-notify.mjs",
         ".saen/watchman-version.mjs",
         ".saen/watchman-launchd.mjs",
+        ".saen/watchman-alive.mjs",
+        ".saen/session-notice-row.mjs",
         ".saen/watchman-review.mjs",
         ".saen/watchman-prod.mjs",
+        ".saen/watchman-release.mjs",
         ".saen/approvals-transcript.mjs",
         ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
@@ -106,6 +110,7 @@
         ".saen/broker-ports.mjs",
         ".saen/check-chain.mjs",
         ".saen/fail-before.mjs",
+        ".saen/fail-before-limit.mjs",
         ".saen/fail-before-moves.mjs",
         ".saen/fail-before-pairs.mjs",
         ".saen/hooks.mjs",
@@ -145,6 +150,10 @@
         ".saen/test-db.mjs",
         ".saen/screen-collision.mjs",
         ".saen/approvals-after-ready.mjs",
+        ".saen/approvals-spec.mjs",
+        ".saen/approvals-carry.mjs",
+        ".saen/approvals-carried-file.mjs",
+        ".saen/approvals-carried-rule.mjs",
         ".saen/merge-check.mjs",
         ".saen/full-check-plan.mjs",
         ".saen/gate-list.mjs",
@@ -160,7 +169,26 @@
         ".saen/drive-final.mjs",
         ".saen/review-record.mjs",
         ".saen/review-gate.mjs",
-        "docs/workflow/drive.md"
+        ".saen/release-checks.mjs",
+        ".saen/release-checks-file.mjs",
+        ".saen/release-checks-evidence.mjs",
+        "docs/workflow/drive.md",
+        ".saen/rules-198.mjs",
+        ".saen/epic-pr-rules.mjs",
+        "docs/workflow/settings-release.md",
+        "docs/workflow/two-machines.md",
+        ".saen/plan-spec.mjs",
+        ".saen/plan-gate.mjs",
+        ".saen/full-run-rule.mjs",
+        ".saen/drive-register.mjs",
+        ".saen/main-run.mjs",
+        ".saen/skips-by-platform.mjs",
+        ".saen/merge-no-map.mjs",
+        ".saen/rereview-gate.mjs",
+        ".saen/review-fix.mjs",
+        ".saen/review-store.mjs",
+        ".saen/worktree-setup.mjs",
+        ".saen/tool-check.mjs"
       ]
     },
     "checkpoint": {
@@ -196,8 +224,10 @@
         ".saen/override-first.mjs",
         ".saen/session-guard.mjs",
         ".saen/agent-runs.mjs",
+        ".saen/agent-runs-target.mjs",
         ".saen/agent-start-guard.mjs",
         ".saen/approvals-guard.mjs",
+        ".saen/approvals-story-edit.mjs",
         ".saen/approvals-git.mjs",
         ".saen/logs-guard.mjs",
         ".saen/session-handoff.mjs",
@@ -209,7 +239,11 @@
         ".saen/agent-lock-ready.mjs",
         ".saen/adopt-grant.mjs",
         ".saen/adopt-back.mjs",
-        ".saen/agent-lock-launch.mjs"
+        ".saen/agent-lock-launch.mjs",
+        ".saen/story-owns.mjs",
+        ".saen/checklist-guard.mjs",
+        ".saen/scripted-writes.mjs",
+        ".saen/push-rules.mjs"
       ]
     }
   },

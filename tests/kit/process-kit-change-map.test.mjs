@@ -122,7 +122,7 @@ describe('DW-5: when there is no map to use, one line says why', () => {
   it('no map, and no map of this history', () => {
     const lab = new Lab()
     const base = lab.commit()
-    expect(lab.find(base)).toEqual({ why: 'there is no map yet (a green full run saves one)' })
+    expect(lab.find(base)).toEqual({ why: 'there is no map yet (a green full run saves one)', none: true }) // 119.16 DW-4
     lab.git('checkout', '-q', '-b', 'side')
     lab.save(lab.commit())
     expect(lab.find(base)).toEqual({ why: "no map's commit is in the history of the base" })

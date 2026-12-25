@@ -68,6 +68,12 @@ function kitRepo(patch, origin = true) {
   })
   const synced = sync(repo, [], KIT)
   if (synced.code !== 0) throw new Error(synced.text)
+  {
+    // a repo whose epics are under the 1.9.7 rules (ruling R38): the lock says 1.9.7, as approvals-pair's lockOf
+    const lock = JSON.parse(text(repo, LOCK))
+    lock.kitVersion = '1.9.7'
+    writeFileSync(join(repo, LOCK), `${JSON.stringify(lock, null, 2)}\n`)
+  }
   if (!JSON.parse(text(repo, SETTINGS)).approvals) {
     // the gate off: a synced lock's approvalsExempt list (from 1.8.1) turns it on, so this repo's lock has none
     const lock = JSON.parse(text(repo, LOCK))

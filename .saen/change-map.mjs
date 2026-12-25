@@ -28,7 +28,8 @@
 //                                     { dir, commit, age }. chain: the full id of a full run's commit, whose
 //                                     own chain map then comes first.
 //                                     { why }, one line, when there is none, when the one found is more than maxCommits
-//                                     commits old, or when the store is refused. age: the commits from the map's (or
+//                                     commits old, or when the store is refused; { why, none: true } only when the
+//                                     store holds no map at all (1.9.8). age: the commits from the map's (or
 //                                     from the one it stands for) to `head` that change anything but
 //                                     documents (docs/, *.md), merges not counted
 //   isDocument(path)                  true for a document: under docs/, or *.md
@@ -179,7 +180,7 @@ export function findMap({ top, base, head, maxCommits, chain }, system = SYSTEM)
     const listed = (path) => (path === null ? [] : mapsIn(path, system))
     const own = chain === undefined ? [] : listed(store(system, false, true)).filter((one) => one.commit === chain)
     const maps = [...own, ...listed(store(system, false))]
-    if (maps.length === 0) return { why: 'there is no map yet (a green full run saves one)' }
+    if (maps.length === 0) return { why: 'there is no map yet (a green full run saves one)', none: true } // 1.9.8
     const git = (...args) => system.git(top, args)
     const at = standsFor(git, base)
     let from

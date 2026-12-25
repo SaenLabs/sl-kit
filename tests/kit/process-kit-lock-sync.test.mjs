@@ -97,6 +97,9 @@ beforeAll(() => {
     c.judgeFiles = ['.claude/agents/**']
   })
   cpSync(KIT, join(MAIN, 'kit'), { recursive: true })
+  // a repo whose epics are under the 1.9.7 rules (ruling R38): its kit source, and so every lock it syncs, says 1.9.7
+  const kitJson = JSON.parse(readFileSync(join(MAIN, 'kit/kit.json'), 'utf8'))
+  writeFileSync(join(MAIN, 'kit/kit.json'), `${JSON.stringify({ ...kitJson, kitVersion: '1.9.7' }, null, 2)}\n`)
   const synced = sync(MAIN, [], join(MAIN, 'kit'))
   if (synced.code !== 0) throw new Error(synced.text)
   // kit.json gets lock-sync.mjs's line at the batch merge
@@ -242,6 +245,9 @@ describe('review fixes: the source must be on the default branch, a refused sync
     })
     const synced = sync(product, [], KIT)
     if (synced.code !== 0) throw new Error(synced.text)
+    // a repo whose epics are under the 1.9.7 rules (ruling R38)
+    const pinned = JSON.parse(readFileSync(join(product, LOCK), 'utf8'))
+    writeFileSync(join(product, LOCK), `${JSON.stringify({ ...pinned, kitVersion: '1.9.7' }, null, 2)}\n`)
     g(product, 'init', '-q', '-b', 'main')
     g(product, 'add', '-A')
     g(product, 'commit', '-q', '-m', 'init')

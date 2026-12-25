@@ -114,8 +114,9 @@ describe('DW-4: the stage table, a row each', () => {
     ['fix', '9.1', 'haiku', 'fix on haiku: off the stage table (wants opus or sonnet)'],
     ['fix', '9.3', 'opus', null],
     ['fix', '9.3', 'sonnet', 'fix on sonnet: story model unknown'],
-    ['fix-review', null, 'opus', null],
-    ['fix-review', null, 'sonnet', 'fix-review on sonnet: off the stage table (wants opus)'],
+    ['fix-review', null, 'fable', null], // 119.20 DW-6: a fix-diff pass is logged as fix-review, on Fable
+    ['fix-review', null, 'opus', 'fix-review on opus: off the stage table (wants fable)'],
+    ['fix-review', null, 'sonnet', 'fix-review on sonnet: off the stage table (wants fable)'],
     ['final-review', null, 'opus', null],
     ['final-review', null, 'fable', null],
     ['final-review', null, 'sonnet', 'final-review on sonnet: off the stage table (wants opus or fable)'],
@@ -149,13 +150,13 @@ describe('DW-4: the stage table, a row each', () => {
 })
 
 describe('DW-5: exit 1 only for fable outside its stages, or no log', () => {
-  it.each(['research', 'tests', 'walk', 'checks', 'stories', 'build', 'merge', 'fix', 'fix-review', 'other'])('fable on %s fails', async (stage) => {
+  it.each(['research', 'tests', 'walk', 'checks', 'stories', 'build', 'merge', 'fix', 'other'])('fable on %s fails', async (stage) => {
     const r = await check(`${hook({ agentId: 'f1', stage, story: '9.2', model: 'claude-fable-x' })}\n`)
     expect(r.code).toBe(1)
     expect(r.findings).toEqual([`model-check: f1 ran ${stage} on fable: ${FABLE_LINE}`])
   })
 
-  it.each(['design-attack', 'security-review', 'final-review'])('fable on %s passes', async (stage) => {
+  it.each(['design-attack', 'security-review', 'final-review', 'fix-review'])('fable on %s passes', async (stage) => {
     const r = await check(`${hook({ stage, model: 'claude-fable-x' })}\n`)
     expect(r.code).toBe(0)
     expect(r.findings).toEqual([])
@@ -316,5 +317,16 @@ describe('DW-6: conventions', () => {
     const ok = spawnSync(process.execPath, [join(t.root, '.saen', 'model-check.mjs'), '--epic', '8-none'], { cwd: tmpdir(), encoding: 'utf8' })
     expect(ok.status).toBe(1)
     expect(ok.stdout).toBe('model-check: no token log for 8-none\n')
+  })
+})
+
+describe('119.20 DW-6: fix-review runs on the Fable tier', () => {
+  it('STAGE_TABLE gives fix-review fable only; the header names the fix-review stage on Fable, not the final-review one', async () => {
+    const { STAGE_TABLE } = await load()
+    expect(STAGE_TABLE['fix-review'].tiers).toEqual(['fable'])
+    const text = readFileSync(SCRIPT, 'utf8')
+    expect(text).toContain('a fix-diff pass is logged as fix-review, on Fable')
+    expect(text).not.toContain('a Fable fix-diff pass is logged as final-review')
+    expect(text.split('\n').length - 1).toBeLessThanOrEqual(350)
   })
 })

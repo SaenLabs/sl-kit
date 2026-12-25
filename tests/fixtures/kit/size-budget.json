@@ -77,7 +77,8 @@
       { "lines": 1709, "bytes": 95859, "reason": "kit 1.8.2 batch 1 (Epic 108)" },
       { "lines": 1797, "bytes": 100631, "reason": "kit 1.8.3: sessions.mode (109.1) on the final 1.8.2" },
       { "lines": 1920, "bytes": 108776, "reason": "111 batch 1 merge" },
-      { "lines": 2071, "bytes": 119720, "reason": "kit 1.9.1 (112.43: broker.lend) and kit 1.9.2 batch 1 (113.7: broker.stacks.names, oldLeases and ports, broker.portBlock, broker.shared)" }
+      { "lines": 2071, "bytes": 119720, "reason": "kit 1.9.1 (112.43: broker.lend) and kit 1.9.2 batch 1 (113.7: broker.stacks.names, oldLeases and ports, broker.portBlock, broker.shared)" },
+      { "lines": 2153, "bytes": 127754, "reason": "kit 1.9.8 (119.1: the release keys; 119.15: checks.worktreeReady and tools.python)" }
     ],
     "core/.saen/run-ledger.mjs": [
       { "lines": 1391, "bytes": 70474, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -213,7 +214,8 @@
     ],
     "core/.saen/nightly.mjs": [
       { "lines": 499, "bytes": 30109, "reason": "added in kit 1.5.0 by 101.9; the size at the batch 2 merge" },
-      { "lines": 500, "bytes": 30732, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+      { "lines": 500, "bytes": 30732, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 499, "bytes": 32355, "reason": "kit 1.9.8 story 119.7: the window and load step replaced by main-run.mjs calls; the lease, the full run rule and the red-run section as calls" }
     ],
     "core/.saen/release-report.mjs": [
       { "lines": 1246, "bytes": 60999, "reason": "added in kit 1.5.0 by 101.13; the size at the batch 2 merge" },
@@ -221,7 +223,8 @@
       { "lines": 1284, "bytes": 63415, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
       { "lines": 1790, "bytes": 90845, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
       { "lines": 1866, "bytes": 95598, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
-      { "lines": 1938, "bytes": 100912, "reason": "111 batch 2 merge" }
+      { "lines": 1938, "bytes": 100912, "reason": "111 batch 2 merge" },
+      { "lines": 1994, "bytes": 106136, "reason": "kit 1.9.8 story 119.3: only the import of epic-pr-rules.mjs and its one call in check" }
     ],
     "skills/.claude/skills/sl-quality/SKILL.md": [
       { "lines": 223, "bytes": 21185, "reason": "added in kit 1.5.0 by 101.11; the size at the batch 2 merge" },
@@ -264,12 +267,22 @@
       { "lines": 106, "bytes": 25682, "reason": "112.14: the 1.9.0 settings, a size row per R106" },
       { "lines": 117, "bytes": 30099, "reason": "kit 1.9.2 batch 1 (113.7: the stack pool rows; its handover note moved to recipes/stack-pool.md)" }
     ],
+    "core/docs/workflow/settings-release.md": [
+      { "lines": 61, "bytes": 6452, "reason": "added in kit 1.9.8 (119.1: the 1.9.8 settings, the rules switch, and three 1.9.x rows moved from settings.md, ruling R17)" }
+    ],
+    "core/.saen/rules-198.mjs": [
+      { "lines": 228, "bytes": 12776, "reason": "added in kit 1.9.8 (119.1: readDefaultRelease and rules198)" }
+    ],
+    "core/.saen/main-run.mjs": [
+      { "lines": 198, "bytes": 13491, "reason": "added in kit 1.9.8 (119.7: when the main run may start, once per commit, its lease, the red-run section)" }
+    ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" },
       { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" },
-      { "lines": 204, "bytes": 16318, "reason": "112.14: the 1.9.0 plan rules, a size row per R106" }
+      { "lines": 204, "bytes": 16318, "reason": "112.14: the 1.9.0 plan rules, a size row per R106" },
+      { "lines": 232, "bytes": 18953, "reason": "kit 1.9.8 story 119.13: the design attack as plan review, the tight-spec bar and plan hash, change after Ready" }
     ],
     "core/docs/workflow/drive.md": [
       { "lines": 335, "bytes": 31513, "reason": "kit 1.9.7 story 118.13: the final gate's new order and its review records" }

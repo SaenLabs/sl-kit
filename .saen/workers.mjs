@@ -47,7 +47,7 @@
 //      around each run of commands.verifyPr) and `hold` here. The file grows by two lines a hold; at 64 MiB
 //      run-ledger.mjs refuses to read it, and may-start says `cannot tell` above four until it is moved away.
 //
-// HOLD. It writes a hold `<what>` (`--what`: 1 to 64 ASCII letters, digits, space, `.`, `_` and `-`; `a run` when
+// HOLD. It writes a hold `<what>` (`--what`: 1 to 64 ASCII letters, digits, space, `.`, `_`, `-`, `(` and `)`; `a run` when
 // not given), prints its id on stderr (`workers: hold <id>`), runs the command in the working folder with this
 // process's input, output and environment, sends SIGINT, SIGTERM and SIGHUP on to it by its PID, and writes the
 // release when it ends. A hold that cannot be written never stops the command: one line on stderr says so.
@@ -85,8 +85,8 @@ const MAX_RUNNING = 64
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/ // as full-check.mjs names a run
-const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/
-const HELD_WHAT = /^[A-Za-z0-9 ._-]{1,128}$/ // what a writer may store: `turn ` and a turn's name is longer than 64
+const WHAT = /^[A-Za-z0-9 ._()-]{1,64}$/
+const HELD_WHAT = /^[A-Za-z0-9 ._()-]{1,128}$/ // what a writer may store: `turn ` and a turn's name is longer than 64
 const USAGE = [
   'usage: node .saen/workers.mjs may-start --running <n> [--own <id>]...',
   '       node .saen/workers.mjs hold [--what <label>] -- <command> [args]',

@@ -125,7 +125,7 @@ describe('106.12 DW-1: the sums, the model and the minutes', () => {
     })
     expect(line.time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     // 108.3: start and end added after the 1.7.0 keys
-    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end'])
+    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'models', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end']) // 119.18: models
   })
 
   it('skips a line that is not JSON, a blank line and a line that is not an assistant line', async () => {
@@ -241,7 +241,7 @@ describe('106.12 DW-2: branch, story and stage', () => {
     const root = repo()
     const path = transcript(root, 't.jsonl', [assistant()])
     const line = JSON.parse((await runMain(root, subagent(path))).appended[0].text)
-    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes'])
+    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'model', 'models', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes'])
     const branchOnly = await found('main', '/work/repo')
     expect(branchOnly.keys).toContain('branch')
     expect(branchOnly.keys).not.toContain('story')
@@ -285,6 +285,13 @@ describe('106.12 DW-2: branch, story and stage', () => {
     expect(await stageOf('sl-reviewer', 'Stage: security-review')).toBe('security-review')
     expect(await stageOf('sl-reviewer', 'Stage: walk')).toBe('final-review')
     expect(await stageOf('sl-builder', 'Stage: security-review')).toBe('build')
+  })
+
+  it('119.18 DW-6: an sl-reviewer whose brief\'s Stage: line is fix-review gets stage fix-review (119.20\'s review); another type keeps its own', async () => {
+    expect(await stageOf('sl-reviewer', 'Review the fixes.\nStage: fix-review\n')).toBe('fix-review')
+    expect(await stageOf('sl-reviewer', 'Stage: fix-review\nStage: walk')).toBe('fix-review')
+    expect(await stageOf('sl-builder', 'Stage: fix-review')).toBe('build')
+    expect(await stageOf('general-purpose', 'Stage: fix-review')).toBe('fix-review')
   })
 
   it('R46: `design-attack` is a known stage: from a brief line, and as a refinement of a reviewer', async () => {
@@ -659,7 +666,7 @@ describe('106.12 DW-6: SessionEnd, the main session', () => {
       cacheWrite: 3000,
       minutes: 90,
     })
-    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end']) // 108.3
+    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'models', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end']) // 108.3; 119.18: models
   })
 
   it('places a session line as DW-3 does, and reads transcript_path, not agent_transcript_path', () => {
@@ -770,5 +777,39 @@ describe('110.5: the session end with the mark of usage-lines.mjs; without it, a
     const broken = withLines()
     writeFileSync(join(broken, '.saen', 'usage-lines.mjs'), 'export function commonDir() { throw new Error("boom") }\n')
     expect(hook(broken, sessionEnd(transcript(broken, 'main.jsonl', turn('m1', 1))))).toMatchObject({ code: 0, out: '' })
+  })
+})
+
+describe('story 119.18 DW-5: the line lists every model the agent ran on', () => {
+  const said = (model, id) => ({ type: 'assistant', message: { id, model, usage: usage() }, timestamp: '2026-12-08T10:00:00.000Z' })
+  const lineOf = async (models) => {
+    const root = repo()
+    const path = transcript(root, 't.jsonl', [brief('Review it.'), ...models.map((model, at) => said(model, `m${at}`))])
+    return JSON.parse((await runMain(root, subagent(path, { agent_type: 'sl-reviewer' }))).appended[0].text)
+  }
+
+  it('B-5: a Fable message, then a Sonnet one, then a Fable one: models is the two, first seen first; model the last', async () => {
+    const line = await lineOf(['claude-fable-1', 'claude-sonnet-4', 'claude-fable-1'])
+    expect(line.models).toEqual(['claude-fable-1', 'claude-sonnet-4'])
+    expect(line.model).toBe('claude-fable-1')
+    expect(line).not.toHaveProperty('modelsMore')
+  })
+
+  it('a <synthetic> message is not a model; no assistant model at all: models is empty', async () => {
+    const line = await lineOf(['claude-sonnet-4', '<synthetic>', 'claude-sonnet-4'])
+    expect(line.models).toEqual(['claude-sonnet-4'])
+    const none = await lineOf(['<synthetic>'])
+    expect([none.model, none.models]).toEqual([null, []])
+  })
+
+  it('B-10: nine distinct models: models holds the first 8 and modelsMore is true; eight: no modelsMore', async () => {
+    const nine = Array.from({ length: 9 }, (_, at) => `model-${at + 1}`)
+    const line = await lineOf([...nine, 'model-2'])
+    expect(line.models).toEqual(nine.slice(0, 8))
+    expect(line.modelsMore).toBe(true)
+    expect(line.model).toBe('model-2')
+    const eight = await lineOf(nine.slice(0, 8))
+    expect(eight.models).toHaveLength(8)
+    expect(eight).not.toHaveProperty('modelsMore')
   })
 })

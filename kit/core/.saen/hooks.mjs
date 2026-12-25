@@ -47,6 +47,12 @@
 // agent-lock.mjs) counts as one to replace. add shows the copy with the entries, and after `yes` writes it first (its
 // folders 0700, the file 0600, through a temporary file), then the settings, where it drops the old watch entries of
 // those events. Running sessions keep the hooks they run (the ConfigChange entry blocks the reload): restart them.
+//
+// THE NOTICE (kit 1.9.8, story 119.18). HOOKS holds the user-level SessionStart row of session-notice-row.mjs (matcher
+// `startup|resume`, the launcher with `notice 2>/dev/null || exit 0`), wanted wherever the lock lists the launcher:
+// check names it while it is missing (`missing SessionStart, matcher startup|resume, .saen/agent-lock-launch.mjs, in
+// ~/.claude/settings.json`) and add adds it, with the launcher copy. A session started where the kit is not loaded is
+// told so in one line only on a machine where the owner has run add.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'

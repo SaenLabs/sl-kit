@@ -67,7 +67,7 @@ import * as log from './approvals-transcript.mjs'
 import { briefHash, commitReadmes, hasRecord, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
 import * as ex from './approvals-exempt.mjs'
 import { byHand, lineOf, mockupState, refusalLines, verdictLines } from './approvals-mockups.mjs'
-import * as after from './approvals-after-ready.mjs' // kit 1.9.0: the rules after Plan and after Ready
+import * as after from './approvals-after-ready.mjs'; import { readyRecordState } from './plan-gate.mjs'; import { carriedFits } from './approvals-carried-rule.mjs' // 1.9.0: after Plan and Ready; 1.9.8: the Ready gate, a carried record (119.19)
 export { briefHash, hasScreens, parseRecords, refusalLines, verdictLines }
 export const { EXEMPT_WHY, isExemptList } = ex
 
@@ -438,9 +438,9 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   if (!bugLane && noSection) states.ui = `story ${show(noSection.id)} has no "Screens and flow" section`
   else if (records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
-  const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top), since: scope.start }
+  const tsys = { ...system, carriedFits, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top), since: scope.start }
   const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); system.picked?.(states.ui ? undefined : scope.chosen?.find((c) => c.key === 'ui')?.message.time); if (stop) return stop
-  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states, after })
+  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states, after }); if (records.ready && !states.ready && keys.includes('ready')) states.ready = readyRecordState(found, settings.top) ?? undefined // 1.9.8, under rules198
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {

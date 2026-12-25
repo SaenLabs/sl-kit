@@ -6,26 +6,27 @@
 // pushes, fetches, posts a status or runs gh.
 //
 //   node .saen/nightly.mjs run        one nightly run (THE RUN)
-//   node .saen/nightly.mjs schedule   PRINTS one crontab line and one systemd service and timer pair at the window's
-//                                     start, to install by hand; it writes no file and calls no crontab or systemctl
+//   node .saen/nightly.mjs schedule   PRINTS one crontab line and one systemd service and timer pair (the window's
+//                                     start; idle: every 10 min); it writes no file and calls no crontab or systemctl
 // Exit codes. run: 0 passed, skipped or off; 1 failed, timed-out, over-memory, incomplete, changed, cancelled or
 // refused (a missing remote ref too); 2 bad arguments; 3 settings not good (in error, or no worktreeRoot), or neither
-// Linux nor macOS. schedule: 0 printed; 2 bad arguments; 3 as run, or no nightly.window; 1 a missing remote ref.
-//
+// Linux nor macOS. schedule: 0 printed, or `main run: off`; 2 bad arguments; 3 as run, or no window; 1 a missing ref.
 // THE RUN. 1. The branch is nightly.branch, else the one refs/remotes/origin/HEAD names, else main; the commit is
 // refs/remotes/origin/<branch> as last fetched. Its settings come from that commit through readCommitSettings (never
 // the work tree; nightly.branch from the default branch's commit first), and worktreeRoot and commands.* from the
-// same file. optIn.nightly off: one line, exit 0, nothing written.
-// 2. <worktreeRoot>/saen-nightly/ with reports/, run/ (made 0700) and worktree/; worktreeRoot is resolved from the main
-// worktree, and one with a `.git` part is refused (exit 3). A folder that is a link, another user's or usable by group
-// or others is refused (exit 1). From here every outcome writes a report.
-// 3. saen-nightly/lock holds the run's PID, boot id and start time: a second run while that process lives is refused;
-// the lock of a process that is gone (SIGKILL) is taken over. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an
-// epic's integration branch a commit no done final review covers is refused (exit 1); one line says the rule (`off`).
-// 4. Outside nightly.window (local time, may cross midnight), or with the one-minute load per CPU at or over
-// nightly.maxLoad: `skipped: <why>`, exit 0.
-// 5. The turn: `turn.mjs run <nightly.turn> -- /bin/sh -c 'echo held; read -r line'` holds it while that sh waits on
-// its input, which closes at the end or when this script dies. The window and load are read again after the wait.
+// same file. WHEN (kit 1.9.8, 119.7): mainRun of rules-198.mjs readDefaultRelease (the default refs; set, it wins over
+// optIn.nightly); off: one line, exit 0, nothing written. 2. <worktreeRoot>/saen-nightly/ with reports/, run/ (0700)
+// and worktree/; worktreeRoot is resolved from the main worktree, and one with a `.git` part is refused (exit 3). A
+// folder that is a link, another user's or usable by group or others is refused (exit 1). From here every outcome but
+// an idle skip writes a report. 3. saen-nightly/lock holds the run's PID, boot id and start time: a second run while
+// that process lives is refused; the lock of a process that is gone (SIGKILL) is taken over. THE FULL RUN RULE (H6,
+// main-run.mjs fullRunRule): a commit that is not a default ref's (nightly.branch on an epic branch too) is refused,
+// exit 1. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an epic's integration branch a commit no done final review
+// covers is refused (exit 1); one line says the rule (`off`). 4. main-run.mjs alreadyRan (a commit runs once) and
+// mayStart (the window and maxLoad, or idle): `skipped: <why>`, exit 0. 5. The turn: with the broker on, the lease of
+// main-run.mjs leaseSpec (holdLease); with SAEN_BROKER=off, `turn.mjs run <nightly.turn> -- /bin/sh -c 'echo held;
+// read -r line'` holds it while that sh waits on its input, which closes at the end or when this script dies.
+// mayStart is asked again after the wait.
 // 6. A leftover worktree is removed and pruned; a detached worktree of the commit is added (0700, no git hooks).
 // 7. commands.worktreeSetup (when set), then commands.verifyPr: /bin/bash -c in the worktree, each in its own group,
 // no input, the environment without GIT_* plus SAEN_RUN_DIR=saen-nightly/run (emptied first; output in run/log). One
@@ -35,13 +36,13 @@
 // 8. On failed: commands.failureList's lines are marked known (entry id) or new against the commit's register, and
 // `known-failures.mjs check --run <run> --chain-exit <code>` runs in the worktree. A red run stays red.
 // 9. The worktree is removed and pruned (also after SIGINT, SIGTERM, SIGHUP), the turn given up, and the report written:
-// reports/<YYYY-MM-DD>-<HHMM>.md (0600; -2 on when taken): commit and date, start, end, minutes, result, failures.
-// The commands come from the commit, which the threat model trusts, and run as the owner would run them. THE SCHEDULE
-// runs the commit's .saen scripts, not the checked-out ones (the checkout may be on a story's branch): it fetches,
-// unpacks the commit's .saen (git archive) into a new mktemp -d folder, runs nightly.mjs from there in the top folder
-// and removes it. Not a check in `run` that the checkout is on main: the checked-out copy would do it, or leave it out.
-// Importing this file runs nothing. It exports SYSTEM, main, windowWhy and loadWhy; a test passes its own system to main,
-// and no option, variable or setting can swap it.
+// reports/<YYYY-MM-DD>-<HHMM>.md (0600; -2 on when taken): commit and date, start, end, minutes, result, failures; a
+// red run's also main-run.mjs redSection (the merges since the last green run). The commands come from the commit,
+// which the threat model trusts, and run as the owner would run them. THE SCHEDULE runs the commit's .saen scripts, not
+// the checked-out ones (the checkout may be on a story's branch): it fetches, unpacks the commit's .saen (git archive)
+// into a new mktemp -d folder, runs nightly.mjs from there in the top folder and removes it. Not a check in `run` that
+// the checkout is on main. Importing this file runs nothing. It exports SYSTEM, main, windowWhy and loadWhy (main-run's);
+// a test passes its own system to main, and no option, variable or setting can swap it.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -51,8 +52,10 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { decide, memoryLimit } from './full-check.mjs'
 import { checkRegister, isLive, parseFailureList } from './known-failures.mjs'
+import { alreadyRan, fullRunRule, holdLease, machineOf, mayStart, readReports, redSection, RED } from './main-run.mjs'
 import { branchPatternProblem, gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { reviewRule } from './review-gate.mjs'
+import { readDefaultRelease } from './rules-198.mjs'
 import { groupMembers, identity, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const [NAME, USAGE, SCRIPT] = ['nightly', 'usage: node .saen/nightly.mjs run|schedule', fileURLToPath(import.meta.url)]
@@ -185,19 +188,7 @@ function commandOf(ctx, key, needed) {
   return value
 }
 
-/** null inside the window ("HH:MM-HH:MM", local time, may cross midnight), or why not. */
-export function windowWhy(window, date) {
-  const [, h1, m1, h2, m2] = /^(\d\d):(\d\d)-(\d\d):(\d\d)$/.exec(window).map(Number)
-  const [now, from, to] = [date.getHours() * 60 + date.getMinutes(), h1 * 60 + m1, h2 * 60 + m2]
-  const inside = from < to ? now >= from && now < to : now >= from || now < to
-  return inside ? null : `outside nightly.window ${window} (it is ${clock(date)})`
-}
-
-/** null when the one-minute load average per CPU is under `maxLoad`, or why not. */
-export function loadWhy(system, maxLoad) {
-  const perCpu = system.loadavg()[0] / system.cpus()
-  return perCpu >= maxLoad ? `the load is ${perCpu.toFixed(2)} per CPU, at or over nightly.maxLoad ${maxLoad}` : null
-}
+export { loadWhy, windowWhy } from './main-run.mjs'
 
 /** Takes saen-nightly/lock; false when a live process holds it. See THE RUN, step 3. */
 function lock(ctx) {
@@ -240,6 +231,7 @@ async function takeTurn(ctx) {
 
 /** Gives the turn up, and waits up to 10 seconds for turn.mjs to end. */
 async function giveTurn(ctx) {
+  if (ctx.turn.child === undefined) return ctx.turn.release?.() // a broker lease, or none given
   const { child, how, ended } = ctx.turn
   child.stdin.end()
   if (how !== 'held' && child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
@@ -339,18 +331,20 @@ async function held(ctx) {
   const { system, settings } = ctx
   const setup = commandOf(ctx, 'worktreeSetup', false)
   const verify = commandOf(ctx, 'verifyPr', true)
-  const rule = reviewRule({ top: ctx.top, commit: ctx.commit, branch: ctx.branch }, system) // THE RUN, step 3
+  const plan = fullRunRule(ctx.top, ctx.commit) // THE RUN, step 3
+  if (plan.line !== null) ctx.out(`${NAME}: ${plan.line ?? fail(1, `${plan.refused}; nothing ran`)}`)
+  const rule = reviewRule({ top: ctx.top, commit: ctx.commit, branch: ctx.branch }, system)
   ctx.out(`${NAME}: ${rule.refused === undefined ? rule.line : fail(1, `${rule.refused}; nothing ran`)}`)
-  const why = windowWhy(settings.nightly.window, ctx.startedAt) ?? loadWhy(system, settings.nightly.maxLoad)
-  if (why !== null) return { result: `skipped: ${why}` }
+  const may = alreadyRan(readReports(ctx.reports), ctx.commit) ? { why: `${ctx.commit.slice(0, 12)} already ran` } : mayStart(ctx.mainRun, ctx.startedAt, machineOf(system))
+  if (!may.start) return { result: `skipped: ${may.why}`, quiet: ctx.mainRun.idle !== undefined } // an idle tick: no report
   const { computer, cgroup } = system.memory()
   if (!(computer > 0) || cgroup === null) fail(1, 'the memory the run can use cannot be read; nothing ran')
   ctx.limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib).bytes
-  ctx.turn = await takeTurn(ctx)
+  ctx.turn = process.env.SAEN_BROKER === 'off' ? await takeTurn(ctx) : await holdLease(ctx.commit, ctx.cancelled)
   if (ctx.turn.how === 'cancelled') return { result: 'cancelled', why: 'a signal came while the run waited for its turn' }
-  if (ctx.turn.how !== 'held') fail(1, `the turn ${settings.nightly.turn} could not be taken; nothing ran`)
-  const again = windowWhy(settings.nightly.window, system.date()) ?? loadWhy(system, settings.nightly.maxLoad)
-  if (again !== null) return { result: `skipped: ${again} (after the wait for the turn)` }
+  if (ctx.turn.how !== 'held') fail(1, `the turn ${ctx.turn.why ? `(a broker lease: ${ctx.turn.why})` : settings.nightly.turn} could not be taken; nothing ran`)
+  const again = mayStart(ctx.mainRun, system.date(), machineOf(system, ctx.turn.lease?.id))
+  if (!again.start) return { result: `skipped: ${again.why} (after the wait for the turn)` }
   if (!removeWorktree(ctx)) fail(1, `the leftover worktree ${ctx.worktree} cannot be removed; nothing ran`)
   mkdirSync(ctx.worktree, { mode: 0o700 })
   if (!git(ctx.top, ['worktree', 'add', '--detach', '--quiet', ctx.worktree, ctx.commit]).ok) fail(1, 'git cannot add the worktree; nothing ran')
@@ -387,6 +381,7 @@ function writeReport(ctx, facts) {
     ...(facts.removed === undefined ? [] : [`- worktree removed: ${facts.removed ? 'yes' : 'NO'}`]),
     ...(facts.failures ? ['', '## Failures', '', ...facts.failures] : []),
     ...(facts.verdict ? ['', '## known-failures.mjs check', '', ...facts.verdict.map((line) => `    ${line}`)] : []),
+    ...(RED.includes(facts.result) ? redSection(ctx.top, ctx.branch, readReports(ctx.reports)) : []),
   ]
   const stamp = `${day(start)}-${clock(start).replace(':', '')}`
   for (let n = 1; ; n += 1) {
@@ -402,8 +397,8 @@ function writeReport(ctx, facts) {
 
 async function run(ctx) {
   const { system, settings } = ctx
-  if (settings.optIn.nightly !== true) {
-    ctx.out(`${NAME}: off: optIn.nightly is not on in ${ctx.branch}'s commit ${ctx.commit.slice(0, 12)}; nothing ran`)
+  if (ctx.mainRun === 'off') {
+    ctx.out(`${NAME}: off: ${settings.mainRun === 'off' ? 'mainRun is "off"' : 'optIn.nightly is not on'} in ${ctx.branch}'s commit ${ctx.commit.slice(0, 12)}; nothing ran`)
     return 0
   }
   ctx.home = join(rootOf(ctx), 'saen-nightly')
@@ -413,6 +408,7 @@ async function run(ctx) {
   ctx.startedAt = system.date()
   ctx.t0 = system.now()
   if (!lock(ctx)) {
+    if (ctx.mainRun.idle !== undefined) return ctx.out(`${NAME}: skipped: another nightly run is going (an idle tick: no report)`), 0
     writeReport(ctx, { result: 'refused', why: `another nightly run is going (${join(ctx.home, 'lock')})` })
     return 1
   }
@@ -431,7 +427,8 @@ async function run(ctx) {
   try { if (lstatSync(ctx.worktree, { throwIfNoEntry: false })) facts.removed = removeWorktree(ctx) } catch { facts.removed = false } // prettier-ignore
   if (ctx.turn) await giveTurn(ctx)
   try {
-    writeReport(ctx, facts)
+    if (facts.quiet) ctx.out(`${NAME}: ${facts.result} (an idle tick: no report)`)
+    else writeReport(ctx, facts)
   } finally {
     ctx.signalsOff()
     unlinkSync(ctx.lock)
@@ -441,22 +438,22 @@ async function run(ctx) {
 
 /** Prints the crontab line and the systemd units. It writes nothing. */
 function schedule(ctx) {
-  const { window } = ctx.settings.nightly
-  if (window === null) fail(3, `nightly.window is not set in ${ctx.branch}'s commit, so there is no time to schedule`)
+  const [idle, window] = [ctx.mainRun.idle !== undefined, ctx.mainRun.window]
+  if (ctx.mainRun === 'off') return ctx.out(`${NAME}: main run: off (mainRun, or optIn.nightly, in the default refs' commits); nothing to schedule`), 0
+  if (!idle && typeof window !== 'string') fail(3, `no window is set (mainRun.window or nightly.window) in the default refs' commits, so there is no time to schedule`)
   if (/[\u0000-\u001f\u007f]/.test(ctx.top)) fail(3, 'the repo path holds a control character, which a crontab line cannot hold') // eslint-disable-line no-control-regex
-  const [hours, minutes] = window.slice(0, 5).split(':').map(Number)
+  const [hours, minutes] = idle ? ['*', '*/10'] : window.slice(0, 5).split(':').map(Number) // idle: a tick every 10 min
   const command = `cd ${shellWord(ctx.top)} && git fetch --quiet origin ${shellWord(ctx.branch)} && c=$(mktemp -d) && { git archive --format=tar ${shellWord(`${ORIGIN}${ctx.branch}`)} .saen | tar -x -f - -C "$c" && node "$c/.saen/nightly.mjs" run; s=$?; rm -rf "$c"; exit $s; }` // THE SCHEDULE
   const unit = `saen-nightly-${createHash('sha256').update(ctx.top).digest('hex').slice(0, 8)}`
   // systemd: in double quotes, \ and " are escaped; $ and % are its own, doubled
   const execStart = `"${command.replace(/[\\"]/g, '\\$&').replaceAll('$', '$$$$').replaceAll('%', '%%')}"`
   const lines = [
-    `# nightly runs of ${basename(ctx.top)} at ${pad(hours)}:${pad(minutes)}, the start of nightly.window ${window}`,
-    ...(ctx.settings.optIn.nightly ? [] : [`# optIn.nightly is off in ${ctx.branch}'s commit: a run does nothing until it is on`]),
+    idle ? `# main runs of ${basename(ctx.top)}: a tick every 10 minutes; each runs only when the machine is idle (mainRun.idle)` : `# nightly runs of ${basename(ctx.top)} at ${pad(hours)}:${pad(minutes)}, the start of nightly.window ${window}`,
     "# EITHER this crontab line (crontab -e; cron's PATH must reach git, node, tar, mktemp and the programs the repo's commands start):",
     `${minutes} ${hours} * * * ${command.replaceAll('%', '\\%')}`,
     `# OR a systemd user service and timer: ~/.config/systemd/user/${unit}.service`,
     `[Unit]\nDescription=nightly full run (${unit})\n[Service]\nType=oneshot\nExecStart=/bin/sh -c ${execStart}\n# ~/.config/systemd/user/${unit}.timer`,
-    `[Unit]\nDescription=nightly full run (${unit})\n[Timer]\nOnCalendar=*-*-* ${pad(hours)}:${pad(minutes)}:00\n[Install]\nWantedBy=timers.target`,
+    `[Unit]\nDescription=nightly full run (${unit})\n[Timer]\nOnCalendar=${idle ? '*:0/10' : `*-*-* ${pad(hours)}:${pad(minutes)}:00`}\n[Install]\nWantedBy=timers.target`,
     `# then: systemctl --user daemon-reload && systemctl --user enable --now ${unit}.timer (its PATH: systemctl --user show-environment)`,
   ]
   ctx.system.out(`${lines.join('\n')}\n`)
@@ -480,6 +477,8 @@ export async function main(args, system = SYSTEM) {
     const repo = openRepo(system.cwd())
     if (!repo.ok) fail(1, repo.error)
     Object.assign(ctx, { top: repo.top }, where(repo.top))
+    const release = readDefaultRelease(repo.top) // WHEN: mainRun
+    ctx.mainRun = release.error === undefined ? release.mainRun : fail(3, `the main run's setting cannot be read: ${release.error}`)
     return args[0] === 'schedule' ? schedule(ctx) : await run(ctx)
   } catch (error) {
     err(error instanceof Stop ? error.message : `an error: ${error?.message ?? error}`)

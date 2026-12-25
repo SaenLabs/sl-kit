@@ -114,7 +114,7 @@ const WAKE_MS = 1_000
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ENTRY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/
-const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/
+const WHAT = /^[A-Za-z0-9 ._()-]{1,64}$/
 const BAD_CLASS = 'the class must be release, final, builder or nightly'
 const USAGE = [
   'usage: node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]',
@@ -354,7 +354,7 @@ function self(system) {
 export async function acquire(spec, system = SYSTEM) {
   if (!CLASSES.includes(spec?.class)) throw new Refused(2, BAD_CLASS)
   const what = spec.what ?? 'a run'
-  if (!WHAT.test(what)) throw new Refused(2, 'the label must be 1 to 64 letters, digits, spaces, . _ or -')
+  if (!WHAT.test(what)) throw new Refused(2, 'the label must be 1 to 64 letters, digits, spaces, . _ - ( or )')
   const limits = limitsOf(system)
   const [caps, range, block] = [CAPS.state(limits, system), PORTS.rangeIn(limits.settings), limits.settings.broker?.portBlock ?? PORTS.MOST]
   const ports = spec.ports === 'block' ? block : spec.ports // a run's own port block (broker.portBlock, DW-5c)

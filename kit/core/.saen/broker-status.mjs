@@ -85,7 +85,10 @@
 //                             the free line reads `free: <n> CPUs and <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
 //                             by judgedRoom. A lease's line has `  stack <n>`, or `  stacks
 //                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
-//                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`)
+//                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`). A pool stack's line ends
+//                             `  fresh <state> <n> min ago: <why>` and `  resting until <HH:MM>: <first log line>` when
+//                             list() gives them (stack-fresh.mjs, 119.17); a rested number's row (`start failed`) is
+//                             not counted in `stacks: <k>`
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
@@ -112,6 +115,18 @@ const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const minutes = (ms) => Math.max(0, Math.floor(ms / 60_000))
 const age = (ms) => `${minutes(ms)} min`
+const hhmm = (ms, at = new Date(ms)) => `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+
+/** The end of a pool stack's line (story 119.17, A.6): its last freshness answer (`fresh` of broker-stacks.mjs list), and
+ * its rest after a failed start (`rest`): `  fresh <state> <n> min ago: <why>`, `  resting until <HH:MM>: <first log line>`. */
+function freshNote(one, system) {
+  const [fresh, rest] = [one?.fresh, one?.rest]
+  const [at, until] = [Date.parse(fresh?.time), Date.parse(rest?.until)]
+  const why = typeof fresh?.why === 'string' && fresh.why !== '' ? `: ${fresh.why.slice(0, SHOWN_MAX)}` : ''
+  const said = typeof fresh?.state === 'string' && Number.isFinite(at) ? `  fresh ${fresh.state} ${minutes(system.wall() - at)} min ago${why}` : ''
+  const first = typeof rest?.log === 'string' ? rest.log.split('\n')[0].slice(0, SHOWN_MAX) : ''
+  return `${said}${Number.isFinite(until) && until > system.wall() ? `  resting until ${hhmm(until)}: ${first}` : ''}`
+}
 
 /** THE PASS RULE. See the top of this file. */
 export const mayPass = (head, now) => ['builder', 'nightly'].includes(head?.class) && Number.isFinite(head.arrival) && now - head.arrival < PASS_MS
@@ -335,11 +350,11 @@ export function statusLines(snapshot, settings, system) {
   })
   lines.push(...(snapshot.names ?? []), ...longHolds({ leases, queue, settings, now: system.wall() }))
   if (Array.isArray(snapshot.pool)) {
-    lines.push(`stacks: ${snapshot.pool.length}`)
+    lines.push(`stacks: ${snapshot.pool.filter((one) => one?.state !== 'start failed').length}`) // a rested number is no stack (119.17)
     for (const one of snapshot.pool) {
       const lease = typeof one?.lease === 'string' ? `  lease ${one.lease}` : ''
       const idle = Number.isFinite(one?.idleMin) ? `  idle ${one.idleMin} min` : ''
-      lines.push(`  stack ${one?.stack}  ${one?.repo ?? '?'}  ${one?.state ?? '?'}${lease}${idle}`)
+      lines.push(`  stack ${one?.stack}  ${one?.repo ?? '?'}  ${one?.state ?? '?'}${lease}${idle}${freshNote(one, system)}`)
     }
   }
   const named = new Map(leases.map((one) => [one.id, `${one.class} '${one.what}'`]))

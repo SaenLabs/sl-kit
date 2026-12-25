@@ -159,9 +159,10 @@ Committed `.env` files leak secrets.
 **Verification**:
 - The repo's git hooks and its CI workflow gates.
 - `commands.verifyCommit` before a commit, a builder's one run of its own new or changed test files, one batch
-  check per batch merge (never a full browser run), and before the PR the fail-before run and one full run on the
-  final commit, as `docs/WORKFLOW.md`, "Check order", describes; the quality floor (`docs/process/RULES.md`,
-  "The quality floor").
+  check per batch merge (never a full browser run), and before the PR the fail-before run, then the batch check on
+  the final commit and the release entries (the full run is the release's; an epic under the 1.9.7 rules runs one
+  full run on the final commit before the PR), as `docs/WORKFLOW.md`, "Check order", describes; the quality floor
+  (`docs/process/RULES.md`, "The quality floor").
 - The batch rule is stated in `docs/workflow/build.md`, "Batch gate".
 
 **Banned bypasses**:

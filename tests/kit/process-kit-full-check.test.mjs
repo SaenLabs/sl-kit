@@ -42,6 +42,8 @@ import { REAL_STATE, tracesOf } from '../fixtures/kit/real-state.mjs'
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_FULL_CHECK_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'full-check.mjs')
 const LEDGER_SCRIPT = join(REPO, 'kit', 'core', '.saen', 'run-ledger.mjs')
+/** 119.15 (R33): the tools line start prints first (owed.mjs nodeCheck), in a repo that asks for no Python. */
+const TOOLS = `full-check: tools: node ${process.versions.node} (${process.execPath}), python: not asked\n`
 const FIXTURES = join(__dirname, '..', 'fixtures', 'kit', 'full-check')
 const WRAPPER = join(FIXTURES, 'wrapper.mjs')
 const STAND_IN = join(FIXTURES, 'stand-in.cjs')
@@ -1748,7 +1750,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
     // F12: start says why there is no lease, and `started` keeps it
-    expect(started.stderr).toMatch(/^full-check: no broker lease \([^\n]*\/leases must be this user's own folder \(mode 0700\)\): the check runs outside the broker\n$/)
+    expect(started.stderr).toMatch(/^full-check: tools: [^\n]*\nfull-check: no broker lease \([^\n]*\/leases must be this user's own folder \(mode 0700\)\): the check runs outside the broker\n$/)
     expect(word(lab.run(['wait']))).toBe('passed')
     expect(lab.one().files.started.lease).toBe(null)
     expect(lab.one().files.started.noLease).toMatch(/^\/[^\n]*\/leases must be this user's own folder \(mode 0700\)$/)
@@ -1787,7 +1789,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
       const started = lab.run(['start'], { SAEN_LEASE: outer.lease.id })
       expect(started.status, started.stderr).toBe(0)
       const cpus = outer.lease.cpu.grant
-      expect(started.stderr).toBe(`full-check: inside lease ${outer.lease.id}, the check runs within its grant (${cpus} CPUs, 1 GB); no second lease\n`)
+      expect(started.stderr).toBe(`${TOOLS}full-check: inside lease ${outer.lease.id}, the check runs within its grant (${cpus} CPUs, 1 GB); no second lease\n`)
       expect(started.stdout).toMatch(/^started: /m)
       await lab.reported(1)
       expect(leasesOf(lab).map((one) => one.id)).toEqual([outer.lease.id]) // no final lease
@@ -1822,7 +1824,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     const stale = randomUUID()
     const started = lab.run(['start'], { SAEN_LEASE: stale })
     expect(started.status, started.stderr).toBe(0)
-    expect(started.stderr).toBe('full-check: SAEN_LEASE names no live lease of this user; it is ignored\n')
+    expect(started.stderr).toBe(`${TOOLS}full-check: SAEN_LEASE names no live lease of this user; it is ignored\n`)
     await lab.reported(1)
     const [lease] = leasesOf(lab)
     expect(lease).toMatchObject({ class: 'final', what: runIdOf(started) })
@@ -2097,7 +2099,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     try {
       const ran = lab.run(['start', '--needs', 'stack'], { SAEN_LEASE: outer.id })
       expect(ran.status, ran.stderr).toBe(3)
-      expect(ran.stderr).toBe(`full-check: refused: inside lease ${outer.id}, which does not hold --needs stack: pass the names to the outer run\n`)
+      expect(ran.stderr).toBe(`${TOOLS}full-check: refused: inside lease ${outer.id}, which does not hold --needs stack: pass the names to the outer run\n`)
       expect(lab.runs()).toEqual([])
       expect(lab.reports()).toEqual([])
     } finally {
@@ -2109,7 +2111,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 } })
     const started = lab.run(['start', '--needs', 'stack', '--quiet', 'docker'], { SAEN_BROKER: 'off' })
     expect(started.status, started.stderr).toBe(0)
-    expect(started.stderr).toBe('full-check: off (SAEN_BROKER=off), no lease; not held: --needs stack, --quiet docker\n')
+    expect(started.stderr).toBe(`${TOOLS}full-check: off (SAEN_BROKER=off), no lease; not held: --needs stack, --quiet docker\n`)
     expect(word(lab.run(['wait']))).toBe('passed')
     expect(leasesOf(lab)).toEqual([])
   }, 60_000)
@@ -2172,7 +2174,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
     expect(started.stdout).toMatch(/^started: /m)
-    expect(started.stderr).toBe('')
+    expect(started.stderr).toBe(TOOLS)
     const lease = lab.one().files.started.lease
     expect(lease).toMatch(/^[0-9a-f-]{36}$/)
     expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 1, max: 3 }, mem: { min: 2, max: 4 } })

@@ -27,7 +27,7 @@
 // THE STAGE TABLE (WORKFLOW's "Which model runs each stage", and ruling R32 of kit 1.8.0), frozen below as STAGE_TABLE:
 //   research, tests, walk, checks: sonnet       stories: opus
 //   build: the story's tier                    merge: sonnet or opus
-//   fix: the story's tier or opus              fix-review: opus (a Fable fix-diff pass is logged as final-review)
+//   fix: the story's tier or opus              fix-review: fable (a fix-diff pass is logged as fix-review, on Fable)
 //   final-review: opus or fable                security-review, design-attack: fable
 //   other: any but fable
 //
@@ -44,7 +44,7 @@
 // replaced by `?`.
 //
 // Exit codes: 0 nothing fails (every finding above but the first is printed for the lead, not a failure); 1 a line on
-// fable has a stage other than design-attack, security-review and final-review, or there is no token log for the
+// fable has a stage other than design-attack, security-review, final-review and fix-review, or no token log for the
 // epic (`model-check: no token log for <folder>`), or the log cannot be read (a link, not a regular file, over 5 MiB:
 // named, not read); 2 bad arguments, or the script was not started from its file but as a folder, through stdin or
 // with -e; 3 a system that is neither Linux nor macOS. A line on fable whose stage is null is `stage unknown` and fails
@@ -78,7 +78,7 @@ const OLD_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind'
 /** The tiers, in the order a model name is searched for them. */
 export const TIERS = Object.freeze(['fable', 'opus', 'sonnet', 'haiku'])
 /** The stages Fable may run. */
-const FABLE_STAGES = Object.freeze(['design-attack', 'security-review', 'final-review'])
+const FABLE_STAGES = Object.freeze(['design-attack', 'security-review', 'final-review', 'fix-review'])
 /** Stage -> the tiers it may run on; `story: true` adds the story's own tier. */
 export const STAGE_TABLE = Object.freeze({
   research: Object.freeze({ tiers: Object.freeze(['sonnet']), story: false }),
@@ -89,7 +89,7 @@ export const STAGE_TABLE = Object.freeze({
   build: Object.freeze({ tiers: Object.freeze([]), story: true }),
   merge: Object.freeze({ tiers: Object.freeze(['sonnet', 'opus']), story: false }),
   fix: Object.freeze({ tiers: Object.freeze(['opus']), story: true }),
-  'fix-review': Object.freeze({ tiers: Object.freeze(['opus']), story: false }),
+  'fix-review': Object.freeze({ tiers: Object.freeze(['fable']), story: false }),
   'final-review': Object.freeze({ tiers: Object.freeze(['opus', 'fable']), story: false }),
   'security-review': Object.freeze({ tiers: Object.freeze(['fable']), story: false }),
   'design-attack': Object.freeze({ tiers: Object.freeze(['fable']), story: false }),

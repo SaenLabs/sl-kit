@@ -179,6 +179,30 @@ describe('DW-5: nothing is green by default', () => {
   }, 90_000)
 })
 
+describe('119.16 DW-4: no map on this machine (merge-no-map.mjs)', () => {
+  it('selectReaders hands findMap\'s answer on: none only when the store holds no map at all', async () => {
+    const empty = new Lab({ map: false })
+    const one = empty.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect((await selectReaders(empty.repo, `${one}^1`, one, ['/one'], empty.system)).found)
+      .toEqual({ why: 'there is no map yet (a green full run saves one)', none: true })
+    const held = new Lab()
+    const two = held.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const found = (await selectReaders(held.repo, `${two}^1`, two, ['/one'], held.system)).found
+    expect(found).toHaveProperty('dir')
+    expect(found).not.toHaveProperty('none')
+  }, 90_000)
+
+  it('the only gap is the browser part: exit 0, the no-map line (an unread file beside it: exit 3, DW-5 above)', () => {
+    const lab = new Lab({ map: false })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout).toContain('merge-readers: 12.1: readers: no map on this machine: the browser checks are owed to the batch check')
+    expect(lab.summary('12.1')).toMatchObject({ exit: 0, reason: 'no map on this machine' })
+    expect(lab.clear().status).toBe(0)
+  }, 90_000)
+})
+
 describe('DW-6: clear', () => {
   it('passes with no record yet, then blocks on a red story, names later ones, and --accept passes it', () => {
     const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })

@@ -37,7 +37,8 @@
 // run goes on. A step that passed is kept (in the state folder, for the story commit it ran on) and is not run again;
 // a story that is merged is never merged twice. The output of a step that did not pass stays in a log file.
 //
-// Exit codes: 0 done; 1 stopped; 2 bad arguments; 3 done, and a step is "not checked", or stopped before the merge
+// A readers step whose only gap is the browser part with no map on this machine passes, and the last line says so
+// (merge-no-map.mjs). Exit codes: 0 done; 1 stopped; 2 bad arguments; 3 done, and a step is "not checked", or stopped before the merge
 // because the default branch's settings are in error (units).
 //
 // Also here, for merge-check.mjs: the merge worktree it keeps for each epic (keptTree, claim, moved, setUp, drop,
@@ -56,6 +57,7 @@ import { unitsCheck } from './builder-return.mjs'
 import { fixIds, storyId } from './chain-links.mjs'
 import { mergeGate, SYSTEM as GATE } from './check-gate.mjs'
 import { covers, read as readRecords, SYSTEM as RECORDS } from './check-records.mjs'
+import { noMapDone } from './merge-no-map.mjs'
 import { gitEnv, openRepo, readDefaultChecks, readWorkTreeSettings } from './opt-in.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { parseScreens } from './screen-collision.mjs'
@@ -413,6 +415,7 @@ export async function main(args) {
     steps(ctx, { findMerge, integrationRef })
     const code = ctx.notChecked.length === 0 ? 0 : 3
     ctx.out(code === 0 ? 'done' : `done; not checked: ${ctx.notChecked.join(', ')}`)
+    if (code === 0) noMapDone(ctx) // 1.9.8: readers owed to the batch check, no map on this machine
     if (code === 0 && ctx.logs !== undefined) rmSync(ctx.logs, { recursive: true, force: true })
     return code
   } catch (error) {

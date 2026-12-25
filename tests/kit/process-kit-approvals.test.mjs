@@ -195,7 +195,7 @@ describe('DW-3: matching as "Words match"', () => {
   })
   it('with no screens, an answer to "Approve the plan?" alone does not fill Ready', () => {
     const log = session([ask('q1'), answer('q1', 'Approve the plan?', ONE)])
-    expect(linesOf(check(lab(), log))).toEqual(['approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers'])
+    expect(linesOf(check(lab(), log))).toEqual(['approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers; Ready to implement takes "ready to implement" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)']) // 119.19 DW-5
   })
   const SCREENS = { 'STORY-12.1-a.md': story('12.1: a page', '- the list page, empty and full') }
   const readme = (plan, ui, ready) => ['## Approvals', record('Plan approved', plan), record('UI approved', ui), record('Ready to implement', ready)].join('\n')
@@ -213,9 +213,9 @@ describe('DW-3: matching as "Words match"', () => {
   it('"yes" typed once and quoted in all three: it holds no key (R7 a)', () => {
     const log = session([typed('yes', 1)])
     expect(linesOf(check(lab({ readme: readme('yes', 'yes', 'yes'), stories: SCREENS }), log))).toEqual([
-      'approvals: Plan approved: the owner message holds no "plan", nor does the question it answers',
-      'approvals: UI approved: the owner message holds no "screen", "mockup" or "ui", nor does the question it answers',
-      'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers',
+      'approvals: Plan approved: the owner message holds no "plan", nor does the question it answers; Plan approved takes "plan" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)', // 119.19 DW-5
+      'approvals: UI approved: the owner message holds no "screen", "mockup" or "ui", nor does the question it answers; UI approved takes "screen", "mockup" or "ui" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)',
+      'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers; Ready to implement takes "ready to implement" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)',
     ])
   })
   it('Ready before the UI answer, UI before the plan: before the UI approval, before the plan approval', () => {
@@ -526,5 +526,92 @@ describe('DW-9: node .saen/approvals.mjs check <epic folder> [--transcript <file
       expect(text.split('\n').length - 1, name).toBeLessThanOrEqual(500)
       expect(Buffer.byteLength(text), name).toBeLessThanOrEqual(40960)
     }
+  })
+})
+
+// ── story 119.8 DW-6 and DW-8: the Ready record counts only on a plan the Ready gate passes ──
+
+describe('119.8 DW-6: the Ready record under the 1.9.8 rules', () => {
+  const REC = () => import('../../kit/core/.saen/review-record.mjs')
+  const lock = (version) => JSON.stringify({ schemaVersion: 1, kitVersion: version, layers: ['core'], files: {} })
+  const tight = [
+    '# STORY-12.1: a', '', '**Model**: sonnet', '**Risk**: none', '', '## Goal', '', 'Build it.', '',
+    '## Screens and flow', '', 'No UI', '',
+    '## Tasks', '', '- **T1** it (~30 min). Files: `src/a.mjs`. Meets: DW-1.', '',
+    '## Done When', '', '- [ ] **DW-1** it works (test: `tests/a.test.mjs`)', '',
+    '## Files', '', '- Create: `src/a.mjs`', '',
+  ].join('\n')
+  const epicLab = (version = '1.9.8', stories = { 'STORY-12.1-a.md': tight }) =>
+    lab({ stories, extra: { '.saen/process-kit.lock.json': lock(version) } })
+  /** A done design attack (no guard layer: self-attested) on the repo's HEAD. */
+  async function attack(repo) {
+    const rec = await REC()
+    let out = ''
+    const system = { ...rec.SYSTEM, cwd: () => repo, out: (t) => (out += t), err: () => {} }
+    const head = git(repo, ['rev-parse', 'HEAD'])
+    expect(await rec.main(['start', '--kind', 'design-attack', '--epic', FOLDER, '--commit', head], system)).toBe(0)
+    expect(await rec.main(['done', '--id', out.trim().split('\n').at(-1), '--findings', 'none'], system)).toBe(0)
+  }
+  const quiet = (fn) => {
+    const write = process.stderr.write
+    process.stderr.write = () => true // the self-attested note
+    try { return fn() } finally { process.stderr.write = write }
+  }
+
+  it('B-8: a Ready record with no design attack on the plan is not counted; after the attack it is', async () => {
+    const repo = epicLab()
+    const refused = check(repo, R1_LOG())
+    expect(refused.allowed).toBe(false)
+    expect(refused.lines).toEqual([expect.stringMatching(/^approvals: Ready to implement: not counted: the Ready gate at its commit [0-9a-f]{12} has 1 problem\(s\): plan: no done design attack on this plan/)])
+    await attack(repo)
+    expect(quiet(() => check(repo, R1_LOG()))).toEqual({ allowed: true, why: 'approved', wordsChecked: true })
+  })
+  it('a plan that fails the spec check is not counted, the problems named', async () => {
+    const repo = epicLab('1.9.8', { 'STORY-12.1-a.md': story('12.1: a') })
+    await attack(repo)
+    const result = quiet(() => check(repo, R1_LOG()))
+    expect(result.allowed).toBe(false)
+    expect(result.lines[0]).toMatch(/not counted: the Ready gate .* problem\(s\): spec: STORY-12\.1 Tasks: missing; .*spec: STORY-12\.1 Model: no \*\*Model\*\*: line/)
+  })
+  it('a Ready line in the work tree only, in no commit, is not counted', async () => {
+    const readme = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE), NO_SCREENS, ''].join('\n')
+    const repo = lab({ readme, stories: { 'STORY-12.1-a.md': tight }, extra: { '.saen/process-kit.lock.json': lock('1.9.8') } })
+    await attack(repo)
+    writeFileSync(join(repo, 'docs', 'epics', FOLDER, 'README.md'), README_R1)
+    const result = quiet(() => check(repo, R1_LOG()))
+    expect(result.allowed).toBe(false)
+    expect(result.lines).toEqual([expect.stringMatching(/^approvals: Ready to implement: the Ready record is in no commit of [0-9a-f]{12}: commit README\.md/)])
+  })
+  it('the record is judged at its first commit: a later plan edit does not change this verdict (119.9 owns it)', async () => {
+    const repo = epicLab()
+    await attack(repo)
+    const added = tight.replace('(test: `tests/a.test.mjs`)', '(test: `tests/a.test.mjs`)\n- [ ] **DW-2** more, TBD')
+    put(repo, { [`docs/epics/${FOLDER}/stories/STORY-12.1-a.md`]: added }) // a line added after Ready, loose (TBD, no test)
+    git(repo, ['commit', '-q', '-am', 'later'])
+    // The Ready record still counts: its gate is judged at its first commit, so the loose line at HEAD names no Ready
+    // problem (119.8 DW-6). The added line is refused by 119.9's rule instead (119.9 DW-1: a Done When line added after
+    // Ready needs a new owner answer), so the one line is the Plan line naming the change.
+    const result = quiet(() => check(repo, R1_LOG()))
+    expect(result.allowed).toBe(false)
+    expect(result.lines).toEqual([expect.stringMatching(/^approvals: Plan approved: story 12\.1: a line of "## Done When" was added after Ready: "- \[ \] \*\*DW-2\*\* more, TBD"/)])
+  })
+  it('the build gates read it: a story\'s gate with words unchecked refuses too', () => {
+    const repo = epicLab()
+    const result = A.gate({ repo, story: '12.1', words: false }, SYSTEM)
+    expect(result.allowed).toBe(false)
+    expect(result.lines[0]).toMatch(/Ready to implement: not counted/)
+  })
+})
+
+describe('119.8 DW-8: an epic under the 1.9.7 rules keeps them', () => {
+  it('no default ref with a 1.9.8 lock: the Ready record counts with no design attack and a loose plan', () => {
+    const repo = lab({ extra: { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.7', layers: ['core'], files: {} }) } })
+    expect(check(repo, R1_LOG())).toEqual({ allowed: true, why: 'approved', wordsChecked: true })
+  })
+  it('an epic whose Ready answer is older than the adopt commit keeps the 1.9.7 rules', () => {
+    const repo = lab({ extra: { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.7', layers: ['core'], files: {} }) } })
+    put(repo, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.8', layers: ['core'], files: {} }) })
+    git(repo, ['commit', '-q', '-am', 'adopt'], { GIT_COMMITTER_DATE: '2026-12-10T12:00:00Z', GIT_AUTHOR_DATE: '2026-12-10T12:00:00Z' })
+    expect(check(repo, R1_LOG())).toEqual({ allowed: true, why: 'approved', wordsChecked: true })
   })
 })

@@ -41,8 +41,18 @@
 // folder; else, and on a tree that was not clean, nothing is saved, and one line says why. Under optIn.judgeFromMain
 // (verify gives the run SAEN_JUDGE_BASE; this run and full-check.mjs's had none) nothing is saved either (passNot).
 //
-// Exports: SYSTEM, integrationName, reviewRule(asked, system), labelOf(rule, runId), forVerify(top, commit), forPush,
-// leasedVerify(top, system), and two that return promises: forBroker(argv, system), inLease(env).
+// THE RELEASE RUN (kit 1.9.8, story 119.4, H8; releaseRule): a release run is judged by its start commit S and the release
+// review (review-record.mjs `start --kind release --version <v> --commit <S>`), never by an epic's final review: it
+// passes when a done release review of that version covers S as THE RULE above has it (R is S or an ancestor, and the
+// change to S is test files and documents, or inside a fix range); else it is refused with the commands that record one.
+// THE 1.9.8 FULL-RUN RULE (full-run-rule.mjs planRun) comes before the review rule in forVerify: under the 1.9.8 rules a
+// verify on a commit that is neither a default ref's tip nor a release start commit is refused ({ refused, run }: the
+// rule's line, which local-gate.mjs prints as `verify refused: <line>`). touchedPass and loadTouched are full-run-rule.mjs's,
+// for local-gate.mjs's pass records (the push and post-status).
+//
+// Exports: SYSTEM, integrationName, reviewRule(asked, system), releaseRule(asked, system), labelOf(rule, runId),
+// forVerify(top, commit), forPush, leasedVerify(top, system), touchedPass, loadTouched, and two that return promises:
+// forBroker(argv, system), inLease(env).
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -50,8 +60,9 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isDocument } from './change-map.mjs'
 import { isTestFile, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { loadTouched, planRun, touchedPass } from './full-run-rule.mjs' // it imports this file too: no top-level use either way
 import { openRepo, readDefaultChecks } from './opt-in.mjs'
-import { hasFindings, readLines, recordNoReview, reviewsOf } from './review-record.mjs'
+import { hasFindings, readLines, recordNoReview, reviewsOf } from './review-store.mjs'
 import { safeText } from './run-ledger.mjs'
 // Never a static import of broker.mjs, local-gate.mjs or full-check-plan.mjs (which imports broker.mjs): those two load
 // this file while their own top-level await runs, and a cycle back to them would never settle. They are loaded when used.
@@ -205,11 +216,35 @@ export function labelOf(rule, runId) {
   return rule.review !== undefined ? `${runId} review ${rule.review}` : `${runId} no-review`
 }
 
-/** For local-gate.mjs verify: { refused } or { line }. */
-export function forVerify(top, commit, system = SYSTEM) {
-  const rule = reviewRule({ top, commit }, system)
-  return rule.refused !== undefined ? { refused: rule.refused } : { line: rule.line }
+/** The release rule for a release run of `version` whose start commit is `start` (THE RELEASE RUN at the top of this
+ * file): { review, line } or { refused }. */
+export function releaseRule({ top, start, version }, system = SYSTEM) {
+  const own = storesOf(top, system)
+  let found
+  try {
+    const checks = readDefaultChecks(top, (...args) => own.git(top, args))
+    if (checks.error !== undefined) return { refused: `the default branch's settings are in error: ${checks.error}` }
+    const reviews = reviewsOf(readLines(own), own.wall())
+    found = reviews.filter((one) => one.kind === 'release' && one.version === version && one.state === 'done').reverse()
+      .map((review) => ({ review, why: coverWhy(top, review, start, checks.checks.testFiles ?? [], own) }))
+  } catch (error) {
+    return { refused: `the review records cannot be read: ${why(error)}` }
+  }
+  const hit = found.find((one) => one.why === null)
+  if (hit !== undefined) return { review: hit.review.id, line: `review rule: release review ${hit.review.id} on ${short(hit.review.commit)} covers the release start ${short(start)}` }
+  const record = `node .saen/review-record.mjs start --kind release --version ${version} --commit ${start}, then done --id <id> --findings <ids|none>`
+  return { refused: `the release review comes before the release run of ${version}: ${found[0]?.why ?? `no done release review of ${version}`}; record it: ${record}` }
 }
+
+/** For local-gate.mjs verify: { refused, run? } or { line }: the 1.9.8 full-run rule first (run: its refusal), then
+ * the review rule. */
+export function forVerify(top, commit, system = SYSTEM) {
+  const plan = planRun({ top, commit, system })
+  if (plan.refused !== undefined) return { refused: plan.refused, run: plan.refused }
+  const rule = reviewRule({ top, commit }, system)
+  return rule.refused !== undefined ? { refused: rule.refused } : { line: plan.line === null ? rule.line : `${plan.line}; ${rule.line}` }
+}
+export { loadTouched, touchedPass }
 
 /** For the pre-push hook (final review #3): the refusal lines of the pushed refs that are not light, `heavy` a list of
  * { ref, commit }, each judged with its pushed branch (a ref under refs/heads/) besides the branches at its commit,

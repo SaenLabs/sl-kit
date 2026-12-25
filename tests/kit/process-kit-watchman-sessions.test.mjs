@@ -543,7 +543,7 @@ describe('story 109.6: the lead and the worker in pair mode', () => {
   })
   it('a copy without session-roles.mjs and stage.mjs loads, and judges as 1.8.2', () => {
     const dir = temp('kit-sessions-old-')
-    for (const name of ['watchman-sessions', 'watchman-rules', 'run-ledger', 'opt-in']) {
+    for (const name of ['watchman-sessions', 'watchman-rules', 'session-notice-row', 'run-ledger', 'opt-in']) { // session-notice-row: watchman-rules imports it (1.9.8)
       writeFileSync(join(dir, `${name}.mjs`), readFileSync(join(CORE, `${name}.mjs`)))
     }
     const code = `const s = await import(${JSON.stringify(pathToFileURL(join(dir, 'watchman-sessions.mjs')).href)});` +

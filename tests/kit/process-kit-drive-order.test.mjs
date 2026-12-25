@@ -37,7 +37,7 @@ const kitModule = (name) => import(join(SAEN, name))
 
 /** A repo with epic 1-trial, one story (batch 1, sonnet, no screens), the kit's core scripts and the command guard;
  * guard: the token hook too (.saen/agent-runs.mjs), so review-record.mjs done reads the token log. */
-function lab({ guard = false } = {}) {
+function lab({ guard = false, adopt = false } = {}) {
   const base = temp('kit-drive-order-')
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
@@ -48,7 +48,8 @@ function lab({ guard = false } = {}) {
   put('.saen/process.json', JSON.stringify({ schemaVersion: 1, layers: ['core'], integrationBranch: 'feature/epic-{NN}-{slug}', worktreeRoot: '../wt',
     commands: { unitAll: 'npx vitest run' } }))
   put('.gitignore', 'docs/epics/SESSION-ACTIVE.md\n')
-  put(`docs/epics/${EPIC}/README.md`, '# Epic 1\n')
+  put(`docs/epics/${EPIC}/README.md`, adopt ? `# Epic 1\n\n## Approvals\n\n- **Ready to implement**: ${new Date().toISOString().slice(0, 10)}, the owner: "yes, ready to implement epic 1"\n` : '# Epic 1\n')
+  if (adopt) put('.saen/process-kit.lock.json', JSON.stringify({ kitVersion: '1.9.8' })) // 119.4: the repo took 1.9.8
   put(`docs/epics/${EPIC}/stories/STORY-1.1-a.md`, '# 1.1\n**Batch**: 1\n**Model**: sonnet\n**Screens**: none\n')
   git(root, 'add', '-A')
   git(root, 'commit', '-q', '-m', 'kit')
@@ -271,4 +272,74 @@ describe('the driver finds its own full run by its worktree, never by the lease 
     expect(scripts).toContain(`broker.mjs release ${lease}`)
     expect(scripts).toContain('full-check.mjs stop')
   }, 60_000)
+})
+
+describe('kit 1.9.8 (story 119.4, DW-10): an epic under the 1.9.8 rules has no full phase; the touched check and register before the PR', () => {
+  const STORIES = [{ id: '1.1', batch: 1, model: 'sonnet' }]
+  const done = () => Object.fromEntries(['build:1.1', 'review:1.1', 'ready:1.1', 'merge:1.1', 'check:1.1'].map((id) => [id, { state: 'ok' }]))
+  /** The step ids next() starts, one call after another, each ending ok unless `red` names it; up to its stop or done. */
+  const walk = (rules198, red = []) => {
+    const steps = done()
+    const seen = []
+    for (let i = 0; i < 40; i += 1) {
+      const n = STEPS.next({ stories: STORIES, merged: ['1.1'], steps, slots: 8, rules198 })
+      if (n.done || n.stop) return { seen, end: n.done ? 'done' : n.stop }
+      for (const id of n.start) {
+        seen.push(id)
+        steps[id] = { state: red.includes(id) ? 'red' : 'ok' }
+      }
+    }
+    return { seen, end: 'no end' }
+  }
+
+  it('a clean 1.9.8 epic: touched:1 in place of full:1, register after push, before pr; no full step at all', () => {
+    const { seen, end } = walk(true)
+    expect(end).toBe('done')
+    expect(seen).toEqual(['units:1', 'failbefore', 'security', 'final', 'touched:1', 'tier', 'retro', 'gate', 'push', 'register', 'pr'])
+    expect(seen.filter((id) => id.startsWith('full'))).toEqual([])
+  })
+
+  it('a red touched:1: its own fix round (finalfix:touched, mergefix:touched, units:3, touched:2), never a second review; a red touched:2 stops', () => {
+    const { seen } = walk(true, ['touched:1'])
+    expect(seen.slice(seen.indexOf('touched:1'))).toEqual(['touched:1', 'finalfix:touched', 'mergefix:touched', 'units:3', 'touched:2', 'tier', 'retro', 'gate', 'push', 'register', 'pr'])
+    expect(seen.filter((id) => id === 'security' || id === 'final')).toHaveLength(2)
+    expect(walk(true, ['touched:1', 'touched:2']).end).toBe("still red after the final gate's one fix round")
+  })
+
+  it('an epic under 1.9.7\'s rules keeps 1.9.7\'s order: full:1, no register', () => {
+    const { seen } = walk(false)
+    expect(seen).toEqual(['units:1', 'failbefore', 'security', 'final', 'full:1', 'tier', 'retro', 'gate', 'push', 'pr'])
+  })
+
+  it('R22: a fixture drive of a 1.9.8 epic runs the new order: the touched check, push, register, pr; no full-check start', async () => {
+    const l = lab({ adopt: true })
+    const f = await fake(l)
+    expect(await D.main(['start', '--epic', EPIC, '--foreground'], f.system), f.calls.err.join('\n')).toBe(0)
+    const order = started(l)
+    expect(order.filter((id) => id.startsWith('full'))).toEqual([])
+    for (const [a, b] of [['security', 'touched:1'], ['final', 'touched:1'], ['touched:1', 'tier'], ['gate', 'push'], ['push', 'register'], ['register', 'pr']]) before(order, a, b)
+    expect(f.seen.gate).toEqual([]) // full-check.mjs never started
+    const st = stateOf(l)
+    expect(st.steps['touched:1'].head).toMatch(/^[0-9a-f]{40}$/) // the push is judged from the touched check's commit
+    const scripts = f.calls.launch.filter((o) => o.input === undefined).map((o) => o.args.map((a) => String(a).replace(/^.*\//, '')).join(' '))
+    expect(scripts).toContain(`drive-register.mjs register --epic ${EPIC} --base ${st.base}`)
+    expect(scripts.filter((s) => s === `batch-check.mjs --epic ${EPIC}`).length).toBeGreaterThanOrEqual(1)
+    expect(scripts.some((s) => s.startsWith('full-check.mjs'))).toBe(false)
+  }, 60_000)
+
+  it('the register step refuses while prRules198 prints a line; the touched fix names the touched check', async () => {
+    const REG = await kitModule('drive-register.mjs')
+    const FINAL = await kitModule('drive-final.mjs')
+    const asked = { top: '/repo', epic: EPIC, base: 'a'.repeat(40), head: 'b'.repeat(40) }
+    const given = []
+    expect(REG.registerLines(asked, { prRules198: (...args) => (given.push(args), ['checks: 12-1 is not ticked']) })).toEqual(['register: checks: 12-1 is not ticked'])
+    expect(given).toEqual([['/repo', EPIC, 'a'.repeat(40), 'b'.repeat(40)]])
+    expect(REG.registerLines(asked, { prRules198: () => [] })).toEqual([])
+    expect(REG.registerLines(asked, { prRules198: () => { throw new Error('no chain') } })).toEqual(['register: the PR rule cannot be judged: no chain'])
+    expect(await REG.main(['register', '--epic', EPIC], () => {}, () => {})).toBe(2) // no --base: usage
+    expect(FINAL.fixStep('touched')).toBe('finalfix:touched')
+    const s = { epic: EPIC, base: 'a', runners: [], stories: [], out: () => '' }
+    expect(STEPS.promptOf(s, 'finalfix:touched', { cwd: '/w', why: '/w/out.log', fixId: '1.9', storyFile: 'x.md' }))
+      .toContain('Fix the failures of the touched check in /w/out.log')
+  })
 })

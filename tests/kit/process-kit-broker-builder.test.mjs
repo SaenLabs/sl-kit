@@ -39,16 +39,20 @@ function fakeChild() {
   return child
 }
 /** A test system: 32 CPUs, reserve 4, 64 GB with 48 available, no load. Its children wait for end(code). */
-function lab({ cwd = HOME, env = {} } = {}) {
+/** quotes: full-run-rule.mjs (the kit's, re-exported) beside broker.mjs, so an owner-named --why is looked up. */
+function lab({ cwd = HOME, env = {}, quotes = false } = {}) {
   const state = temp('kit-builder-state-')
-  const l = { state, out: '', err: '', spawned: [] }
+  const home = temp('kit-builder-user-') // the home whose ~/.claude the owner-quote lookup reads (119.11 B-4, R24): never the real one
+  const l = { state, home, homes: [], out: '', err: '', spawned: [] }
   const settings = { commands: {}, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } }
   const here = temp('kit-builder-here-')
+  if (quotes) writeFileSync(join(here, 'full-run-rule.mjs'), `export * from ${JSON.stringify(pathToFileURL(join(CORE, 'full-run-rule.mjs')).href)}\n`)
   l.system = {
     ...broker.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }),
-    env: () => ({ PATH: '/usr/bin:/bin', HOME, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,
+    env: () => ({ PATH: '/usr/bin:/bin', HOME: home, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,
+    home: () => (l.homes.push(home), home),
     out: (text) => (l.out += text), err: (text) => (l.err += text), onSignals: () => () => {},
     spawn: (program, args, given) => {
       const child = fakeChild()
@@ -105,8 +109,8 @@ function story(older = []) {
   return { dir, put }
 }
 /** Runs `command` as a builder run in the story repo; returns { code, l }. Children end at once. */
-async function ran(command, { dir = story().dir, before = [] } = {}) {
-  const l = lab({ cwd: dir })
+async function ran(command, { dir = story().dir, before = [], quotes = false } = {}) {
+  const l = lab({ cwd: dir, quotes })
   const done = l.run('run', '--class', 'builder', ...before, '--', ...command)
   await Promise.race([done, until(() => l.spawned.length > 0, 'a start or a refusal')])
   for (const one of l.spawned) one.child.end(0)
@@ -137,14 +141,21 @@ describe('DW-1 and DW-6: a builder runs its own files and the readers of its cha
     refusedRun(r)
     expect(r.l.err).toContain('no check file named')
   })
-  it('--why with a ruling passes and is logged; one without a ruling is a usage error', async () => {
-    const why = 'R65 the owner asked for the whole suite once'
-    const r = await ran(['npm', 'test'], { before: ['--why', why] })
-    expect(r.code).toBe(0)
-    const events = readFileSync(join(r.l.state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
-    expect(events.find((event) => event.type === 'why')).toMatchObject({ class: 'builder', why })
-    for (const bad of ['short', 'x'.repeat(301), 'a long text with no ruling named at all', 'owner not asked, running all anyway']) {
-      expect((await ran(['npm', 'test'], { before: ['--why', bad] })).code).toBe(2)
+  it('119.11 DW-4: any --why reason of 10 to 300 characters passes and is logged (a speed bump); a shorter or longer one is a usage error', async () => {
+    for (const why of ['a long text with no ruling named at all', 'x'.repeat(10), 'y'.repeat(300)]) {
+      const r = await ran(['npm', 'test'], { before: ['--why', why] })
+      expect(r.code).toBe(0)
+      const events = readFileSync(join(r.l.state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+      const line = events.find((event) => event.type === 'why')
+      expect(line).toMatchObject({ class: 'builder', why })
+      expect(typeof line.repo).toBe('string')
+      expect(line.ruling).toBeUndefined()
+    }
+    for (const bad of ['short', 'x'.repeat(301), ' '.repeat(12)]) {
+      const r = await ran(['npm', 'test'], { before: ['--why', bad] })
+      expect(r.code).toBe(2)
+      expect(r.l.err).toContain('--why "<reason>" must be 10 to 300 characters')
+      expect(r.l.err).not.toMatch(/owner ruling \(R<n>|name an owner ruling/)
     }
   })
   it('a run with no --class (the old default) is not measured', async () => {
@@ -483,4 +494,151 @@ describe('112.32 review: no false block on readers and helpers; whole check fold
     ['a script given the check folder', ['node', 'src/a.mjs', 'tests/e2e/checks']],
     ['a loop over the folder', ['bash', '-c', 'for f in tests/e2e/checks/*.mjs; do node "$f"; done']],
   ])('%s is refused', async (_, command) => { refusedRun(await ran(command, { dir: repo().dir })) })
+})
+
+describe('119.11: the --why reason is a logged speed bump, never an owner ruling; the release report counts it', () => {
+  const whyLines = (l) => readFileSync(join(l.state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((e) => e.type === 'why')
+  /** main; the integration branch feature/epic-12-demo with a Ready README and BATCHES.md holding R3 at the Ready
+   * commit; R5 added to BATCHES.md after Ready; then a story branch off it that changes a source file. */
+  function epicRepo() {
+    const dir = temp('kit-builder-epic-')
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'pipe' })
+    const put = (name, text) => { mkdirSync(join(dir, name, '..'), { recursive: true }); writeFileSync(join(dir, name), text) }
+    git('init', '-q', '-b', 'main')
+    put('src/a.mjs', 'export const a = 1\n')
+    put('tests/old.test.mjs', "import { a } from '../src/a.mjs'\n")
+    git('add', '-A'); git('commit', '-qm', 'base')
+    git('checkout', '-q', '-b', 'feature/epic-12-demo')
+    put('docs/epics/12-demo/BATCHES.md', '# Batches\n\n- R3: the lead ruled the whole suite once (2026-12-24).\n')
+    put('docs/epics/12-demo/README.md', '# Epic 12\n\n- **Ready to implement**: 2026-12-24, the owner: "yes"\n')
+    git('add', '-A'); git('commit', '-qm', 'ready')
+    put('docs/epics/12-demo/BATCHES.md', '# Batches\n\n- R3: the lead ruled the whole suite once (2026-12-24).\n- R5: written after Ready.\n')
+    git('add', '-A'); git('commit', '-qm', 'after ready')
+    git('checkout', '-q', '-b', 'story/12.1')
+    put('src/a.mjs', 'export const a = 2\n')
+    put('tests/new.test.mjs', "import { a } from '../src/a.mjs'\n")
+    git('add', '-A'); git('commit', '-qm', 'story')
+    return dir
+  }
+  it('DW-4: the refusal asks for a reason, never for an owner ruling', async () => {
+    const r = await ran(['npm', 'test'])
+    refusedRun(r)
+    expect(r.l.err).toContain('or add --why "<reason>" (10 to 300 characters, logged and counted in the release report)')
+    expect(r.l.err).not.toContain('owner ruling')
+    const header = readFileSync(join(CORE, 'broker-builder.mjs'), 'utf8').split('\n').slice(0, 32).join('\n')
+    expect(header).toContain('any reason passes')
+    expect(header).toContain('a logged\n// speed bump, not a proof')
+  })
+  it('B-4: a --why that names the owner with no matching owner message is refused, with no line logged', async () => {
+    for (const why of ['owner said so', 'per the owner 2026-12-20', 'the owner said "run the whole suite now"', "R3 as the owner's ruling"]) {
+      const r = await ran(['npm', 'test'], { before: ['--why', why], quotes: true })
+      refusedRun(r)
+      expect(r.l.err).toContain('a --why that names the owner passes only when the text between its double quotes is an owner message')
+      expect(r.l.err).not.toContain('cannot be loaded') // the lookup ran
+      expect(() => whyLines(r.l)).toThrow() // no events file: nothing was logged
+      if (why.includes('"')) { // the quote was looked up in the lab's temp home, through system.home, never userInfo's (R24)
+        expect(r.l.err).toContain("no owner message of this repo's sessions")
+        expect(r.l.homes.length).toBeGreaterThan(0)
+      } else expect(r.l.err).toContain('this one quotes none')
+      expect(r.l.homes.every((one) => one === r.l.home && one.startsWith(realpathSync(tmpdir())))).toBe(true)
+    }
+    const unloaded = await ran(['npm', 'test'], { before: ['--why', 'the owner said "run the whole suite now"'] }) // no full-run-rule.mjs beside
+    refusedRun(unloaded)
+    expect(unloaded.l.err).toContain('full-run-rule.mjs cannot be loaded to find one')
+    expect(unloaded.l.homes).toEqual([])
+  })
+  it('M6: an R<n> on the integration branch\'s BATCHES.md at the Ready commit is logged as a ruling', async () => {
+    const r = await ran(['npm', 'test'], { dir: epicRepo(), before: ['--why', 'R3 the whole suite, once'] })
+    expect(r.code).toBe(0)
+    expect(whyLines(r.l)).toEqual([expect.objectContaining({ class: 'builder', why: 'R3 the whole suite, once', ruling: ['R3'] })])
+  })
+  it('B-5: an R<n> written into BATCHES.md after Ready passes as a reason, logged with no ruling', async () => {
+    const r = await ran(['npm', 'test'], { dir: epicRepo(), before: ['--why', 'R5 the whole suite, once'] })
+    expect(r.code).toBe(0)
+    const [line] = whyLines(r.l)
+    expect(line).toMatchObject({ class: 'builder', why: 'R5 the whole suite, once' })
+    expect(line.ruling).toBeUndefined()
+    const none = await ran(['npm', 'test'], { before: ['--why', 'R3 with no epic folder at all'] }) // no integration branch's epic
+    expect(none.code).toBe(0)
+    expect(whyLines(none.l)[0].ruling).toBeUndefined()
+  })
+  it('DW-5: build.md says the same, and no kit file says "names an owner ruling"', () => {
+    const page = readFileSync(join(REPO, 'kit', 'core', 'docs', 'workflow', 'build.md'), 'utf8').replace(/\n\s*/g, ' ')
+    expect(page).toContain('`--why "<text>"` (10 to 300 characters: a speed bump, logged and counted, not an owner ruling) lets one through')
+    expect(page).not.toContain('(an owner ruling) lets one')
+    const files = readdirSync(join(REPO, 'kit'), { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name))
+    expect(files.length).toBeGreaterThan(100)
+    expect(files.filter((path) => /\bnames? an owner ruling\b/i.test(readFileSync(path, 'utf8')))).toEqual([])
+  })
+  it('DW-6: the release report\'s guard section counts the builder --why lines, those naming the owner and those with a ruling', async () => {
+    const dir = epicRepo()
+    const ruled = await ran(['npm', 'test'], { dir, before: ['--why', 'R3 the whole suite, once'] })
+    const state = ruled.l.state
+    const E = await load('release-end-list.mjs')
+    const now = Date.now() + 60_000
+    const events = join(state, 'leases', 'events.jsonl')
+    const [first] = whyLines(ruled.l)
+    const more = [
+      { ...first, ruling: undefined, why: 'a plain reason for the run' },
+      { ...first, ruling: undefined, why: 'the owner said "go" (an older line)' },
+      { ...first, why: 'commands.unitAll', suite: 'unitAll', ruling: undefined },
+      { ...first, repo: 'another-repo', why: 'a line of another repo' },
+      { ...first, class: 'final', why: 'not a builder line' },
+    ]
+    writeFileSync(events, `${readFileSync(events, 'utf8')}${more.map((one) => JSON.stringify(one)).join('\n')}\n`)
+    const parts = E.endListParts(dir, [], { now: () => now, stateDir: () => state, runNode: () => ({ code: 0, stdout: '', stderr: '' }) }, [])
+    expect(parts.guard).toContain('Builder `--why` lines (`leases/events.jsonl`, type `why`): 3; naming the owner: 1; naming a committed ruling: 1. Each is a logged speed bump, not a proof.')
+    const empty = E.endListParts(dir, [], { now: () => now, stateDir: () => temp('kit-builder-none-'), runNode: () => ({ code: 0, stdout: '', stderr: '' }) }, [])
+    expect(empty.guard).toContain('Builder `--why` lines (`leases/events.jsonl`, type `why`): 0; naming the owner: 0; naming a committed ruling: 0.')
+  })
+})
+
+describe('119.15 DW-7: with checks.worktreeReady true, a test run in a worktree never set up, or stale, is refused', () => {
+  const SETUP_LINE = 'this worktree was never set up (or its package files changed since): node .saen/worktree-setup.mjs run, then run again. Nothing ran'
+  /** story()'s repo with `settings` committed on main, and the story branch in a linked worktree (returned). */
+  function linked(settings) {
+    const main = temp('kit-builder-wt-')
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe' }).toString()
+    const put = (dir, name, text) => { mkdirSync(join(dir, name, '..'), { recursive: true }); writeFileSync(join(dir, name), text) }
+    git(main, 'init', '-q', '-b', 'main')
+    put(main, '.saen/process.json', JSON.stringify({ schemaVersion: 1, ...settings }))
+    put(main, 'package-lock.json', '{}\n')
+    put(main, 'src/a.mjs', 'export const a = 1\n')
+    put(main, 'tests/old.test.mjs', "import { a } from '../src/a.mjs'\n")
+    git(main, 'add', '-A'); git(main, 'commit', '-qm', 'base')
+    const wt = join(temp('kit-builder-wt-'), 'story')
+    git(main, 'worktree', 'add', '-q', '-b', 'story/x', wt, 'main')
+    put(wt, 'src/a.mjs', 'export const a = 2\n')
+    put(wt, 'tests/new.test.mjs', "import { a } from '../src/a.mjs'\n")
+    git(wt, 'add', '-A'); git(wt, 'commit', '-qm', 'story')
+    const setup = () => execFileSync(process.execPath, [join(CORE, 'worktree-setup.mjs'), 'run'], { cwd: wt, stdio: 'pipe' })
+    return { wt, setup, git }
+  }
+  const ON = { checks: { worktreeReady: true }, commands: { worktreeSetup: 'true' } }
+  it('its own test, in a worktree never set up: refused (exit 2) with the setup line; --why does not pass it', async () => {
+    const { wt } = linked(ON)
+    for (const before of [[], ['--why', 'a reason of ten characters or more']]) {
+      const r = await ran(['vitest', 'run', 'tests/new.test.mjs'], { dir: wt, before })
+      refusedRun(r)
+      expect(r.l.err).toContain(`builder run refused: ${SETUP_LINE}`)
+    }
+  })
+  it('B-6: npm ci (not a test run) in a worktree never set up passes', async () => {
+    const r = await ran(['npm', 'ci'], { dir: linked(ON).wt })
+    expect(r.code).toBe(0)
+    expect(r.l.spawned).toHaveLength(1)
+  })
+  it('set up: its own test runs; package-lock.json changed and committed since: stale, refused again', async () => {
+    const { wt, setup, git } = linked(ON)
+    setup()
+    expect((await ran(['vitest', 'run', 'tests/new.test.mjs'], { dir: wt })).code).toBe(0)
+    writeFileSync(join(wt, 'package-lock.json'), '{"changed":1}\n')
+    git(wt, 'commit', '-qam', 'lock')
+    expect((await ran(['vitest', 'run', 'tests/new.test.mjs'], { dir: wt })).l.err).toContain(SETUP_LINE)
+  })
+  it('with the key off (or missing), the same worktree runs its own test', async () => {
+    for (const settings of [{ commands: { worktreeSetup: 'true' } }, { checks: { worktreeReady: false }, commands: { worktreeSetup: 'true' } }]) {
+      expect((await ran(['vitest', 'run', 'tests/new.test.mjs'], { dir: linked(settings).wt })).code, JSON.stringify(settings)).toBe(0)
+    }
+  })
 })

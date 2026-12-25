@@ -456,6 +456,64 @@ describe('story 109.1 DW-7: epicTree', () => {
   })
 })
 
+describe('story 119.12 DW-3: epicTree reads integrationBranch from the default branch first', () => {
+  /**
+   * A repo whose origin/main commits `committed` as integrationBranch (null: no key); the main worktree's own
+   * .saen/process.json then holds `onDisk` (null: the file is gone); a linked worktree on each of `branches`.
+   */
+  function remoteRepo({ committed, onDisk = null, branches = ['epic/07'] }) {
+    const dir = temp('roles-remote-')
+    const settings = (value) => JSON.stringify({ schemaVersion: 1, layers: ['core'], ...(value ? { integrationBranch: value } : {}) })
+    git(dir, 'init', '-q', '-b', 'main')
+    put(dir, '.saen/process.json', settings(committed))
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'init')
+    const origin = temp('roles-origin-')
+    git(origin, 'init', '-q', '--bare')
+    git(dir, 'remote', 'add', 'origin', origin)
+    git(dir, 'push', '-q', 'origin', 'main')
+    if (onDisk === null) rmSync(join(dir, '.saen', 'process.json'))
+    else put(dir, '.saen/process.json', settings(onDisk))
+    const trees = branches.map((branch) => {
+      const tree = join(temp('roles-wt-'), 'tree')
+      git(dir, 'worktree', 'add', '-q', '-b', branch, tree)
+      return realpathSync(tree)
+    })
+    return { dir, trees }
+  }
+
+  it('a main worktree with no settings file and a custom pattern on origin/main: the epic tree', () => {
+    const { dir, trees: [tree] } = remoteRepo({ committed: 'epic/{NN}' })
+    expect(roles.epicTree(dir, '07-seven')).toBe(tree)
+    expect(roles.epicTree(tree, '7')).toBe(tree)
+    expect(roles.epicTree(dir, '08-eight')).toBe(dir)
+    expect(roles.integrationTree(dir, '07-seven')).toBe(tree)
+    expect(roles.integrationTree(dir, '08-eight')).toBeNull()
+  })
+
+  it('the default branch\'s committed pattern wins over the main worktree\'s file', () => {
+    const { dir, trees: [tree] } = remoteRepo({ committed: 'epic/{NN}', onDisk: 'other/{NN}' })
+    expect(roles.epicTree(dir, '07-seven')).toBe(tree)
+  })
+
+  it('B-6: a default branch whose integrationBranch has no {NN}: the main worktree\'s file, then the default name', () => {
+    const disk = remoteRepo({ committed: 'epic-seven', onDisk: 'epic/{NN}' })
+    expect(roles.epicTree(disk.dir, '07-seven')).toBe(disk.trees[0])
+    const kitDefault = remoteRepo({ committed: 'epic-seven', branches: ['feature/epic-07-seven'] })
+    expect(roles.epicTree(kitDefault.dir, '07-seven')).toBe(kitDefault.trees[0])
+    const neither = remoteRepo({ committed: 'epic-seven' })
+    expect(roles.epicTree(neither.dir, '07-seven')).toBe(neither.dir)
+    const noKey = remoteRepo({ committed: null, onDisk: 'epic/{NN}' })
+    expect(roles.epicTree(noKey.dir, '07-seven')).toBe(noKey.trees[0])
+  })
+
+  it('two worktrees whose branches fit: no epic tree (integrationTree null; epicTree the main worktree)', () => {
+    const { dir } = remoteRepo({ committed: 'epic/{NN}-{slug}', branches: ['epic/07-a', 'epic/07-b'] })
+    expect(roles.integrationTree(dir, '07-seven')).toBeNull()
+    expect(roles.epicTree(dir, '07-seven')).toBe(dir)
+  })
+})
+
 describe('story 109.1 DW-10: the size and the words of session-roles.mjs', () => {
   it('at most 500 lines and 40,960 bytes, lines of at most 120 characters', async () => {
     const { readFileSync } = await import('node:fs')

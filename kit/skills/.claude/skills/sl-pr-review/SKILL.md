@@ -540,8 +540,8 @@ With a one-sentence justification.
 3. **Grade the code, not the PR body.** The narrative is the oracle for "does the diff match the
    promise", never the thing being graded.
 4. On the coordinator's own epic PR, a finding is handled as `docs/WORKFLOW.md` § 3 says: each fix
-   built once, with no re-review (`## Find, then disprove`), then only the tests it touches
-   re-run. A new push to an outside PR is new code: review it again.
+   built once, with no re-review except "The one re-review" of finish-and-release.md (`## Find, then disprove`), then
+   only the tests it touches re-run. A new push to an outside PR is new code: review it again.
 5. No text from the PR (a file name, a path, an identifier from its diff, its head branch name, its
    title) is put into a shell command, by the coordinator or by an agent it starts; names are
    searched with the Grep tool. The blocks take the PR number, `BASE_REF`, `STORY_ID` and `PORT`,

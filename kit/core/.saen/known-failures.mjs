@@ -85,6 +85,9 @@
 // each one; 0 for an empty register or when every entry is accepted with its story. It does not run by itself: the
 // repo adds it to its own release checklist.
 //
+// THE PLATFORM LIST (1.9.8): a failure no entry matches passes when the default refs' .saen/skips-by-platform.json knows
+// its line on this platform; release lists those items too (skips-by-platform.mjs, which says what a file in error does).
+//
 // SHOW. One line per entry, oldest first (by firstSeen.date, then batch, then the file's order).
 //
 // Every printed value has its control characters and direction marks escaped. No value from the register or from
@@ -97,6 +100,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, isCommitName, openRepo } from './opt-in.mjs'
+import { platformKnownStep, platformRelease } from './skips-by-platform.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'known-failures'
@@ -368,12 +372,17 @@ function check(context, dir, chainExit) {
 
   const live = entries.filter((entry) => isLive(entry, batch))
   const matched = new Map() // id → the number of failure lines it matched
-  const unmatched = []
+  const outside = []
   for (const failure of failures) {
     const entry = live.find((e) => e.check === failure.check && e.line === failure.line)
-    if (entry === undefined) unmatched.push(failure)
+    if (entry === undefined) outside.push(failure)
     else matched.set(entry.id, (matched.get(entry.id) ?? 0) + 1)
   }
+  // 1.9.8: a line the default refs' .saen/skips-by-platform.json knows on this platform; never written to the register
+  const platform = platformKnownStep({ top, unmatched: outside })
+  if (platform.refused !== null) refuse(platform.refused)
+  const { unmatched } = platform
+  for (const line of platform.lines) system.out(`${NAME}: ${line}\n`)
   const problems = []
   for (const failure of unmatched) problems.push(`unmatched failure: ${failure.check}: ${failure.line}`)
   for (const entry of entries) {
@@ -393,7 +402,8 @@ function check(context, dir, chainExit) {
   const unseen = live.filter((entry) => !matched.has(entry.id)).map((entry) => entry.id)
   if (unseen.length > 0) system.out(`${NAME}: not in this run: ${unseen.join(', ')} (remove an entry once its failure is fixed)\n`)
   const known = entries.filter((entry) => matched.has(entry.id)).map((entry) => entry.id)
-  system.out(failures.length === 0 ? 'passed: no failures\n' : `passed with ${known.length} known failures: ${known.join(', ')}\n`)
+  const ids = [...known, ...(outside.length > 0 ? [`${outside.length} on this platform`] : [])] // here all are platform known
+  system.out(failures.length === 0 ? 'passed: no failures\n' : `passed with ${known.length + outside.length} known failures: ${ids.join(', ')}\n`)
   return 0
 }
 
@@ -402,6 +412,9 @@ function check(context, dir, chainExit) {
 function release(context) {
   const { system } = context
   const { entries } = readRegister(context)
+  const platform = platformRelease(context.top) // 1.9.8: listed under `platform known:`, never in the register
+  if (platform.refused !== null) refuse(platform.refused)
+  for (const line of platform.lines) system.out(`${NAME}: ${line}\n`)
   const open = entries.filter((entry) => entry.ruling !== 'accepted' || !isText(entry.story))
   if (open.length > 0) {
     for (const entry of open) {

@@ -21,7 +21,7 @@ const WORKFLOW = join(DOCS, 'WORKFLOW.md')
 const STAGE_DIR = join(DOCS, 'workflow')
 const STAGES = ['settings.md', 'plan.md', 'build.md', 'finish-and-release.md', 'bug-path.md']
 /** 1.8.3 (story 109.7): the pair's page, a file of `docs/workflow/` that is no stage file and has no index text; 1.9.2 (113.9): the driver's. */
-const EXTRA_PAGES = new Set(['sessions.md', 'drive.md'])
+const EXTRA_PAGES = new Set(['sessions.md', 'drive.md', 'settings-release.md', 'two-machines.md'])
 const README = join(REPO, 'README.md')
 const REFERENCE_DOC = join(REPO, 'docs', 'reference.md')
 /** The story's start commit: the WORKFLOW.md the stage files were cut from. */
@@ -188,16 +188,16 @@ export const KEY_LINES = [
   // the check order
   ['WORKFLOW.md', '**Check order:** builders write and commit their tests, run their own new or changed test and check files once (never the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times in the story evidence.'],
   ['WORKFLOW.md', 'Each batch merge gets one batch check: all unit tests and the browser tests of the changed screens, side by side; never a full browser run at a batch'],
-  ['WORKFLOW.md', 'At the end, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), the final review (and any security review), fixes built once, then one full run on the final commit from a clean build, then the walk'],
-  ['WORKFLOW.md', 'also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
+  ['WORKFLOW.md', 'At the epic\'s end: units, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), the final review (and any security review), fixes built once, then the batch check on the final commit and the walk of the touched screens (§ 3; `docs/workflow/finish-and-release.md`, "The PR\'s checks"; re-reviewed only per finish-and-release.md).'],
+  ['WORKFLOW.md', 'The full run, full browser walk, journeys and phone runs run once per release (§ 4). The live-session gate runs once per epic, only for guard or hook changes.'],
   ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
   ['build.md', '- Write the tests and run your own new or changed test and check files once, through the broker: never the whole suite, and never zero runs.'],
   ['build.md', 'Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).'],
   ['build.md', 'Each batch merge gets one batch check, run by the coordinator or the merger, never by builders.'],
   ['build.md', '3. Never the full suite at a batch merge.'],
-  ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree of the base commit and runs each test file the epic added or changed on its own through the broker'],
+  ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with \'{file}\'>` makes a worktree of the base commit and runs each test file the epic added or changed on its own through the broker'],
   ['finish-and-release.md', 'A test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
-  ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
+  ['finish-and-release.md', '- the batch check and the release entries, on that exact commit, in place of the full run (the release\'s, § 4)'],
   ['finish-and-release.md', '- The fix pass ends with the checks that step 3 of "The PR\'s checks" asks for.'],
   // what still guards quality
   ['finish-and-release.md', '**What still guards quality** when builders run only their own tests:'],
@@ -251,6 +251,7 @@ const BASE_HEADINGS = [
   ['### While a check runs (step 8)', 'build.md'],
   ['## 3. Finish an epic', 'finish-and-release.md'],
   ['### Final gate', 'finish-and-release.md'],
+  ['### The one re-review', 'finish-and-release.md'],
   ['### The retro', 'finish-and-release.md'],
   ['### The PR', 'finish-and-release.md'],
   ['### The report', 'finish-and-release.md'],
@@ -418,8 +419,8 @@ function citationProblems(texts, workflowFiles) {
     it('the core is at most 250 lines and 20,480 bytes; docs/workflow/ holds the five files, each at most 350 lines and 30,720 bytes', () => {
       const problems = sizeProblems(files(), stageNames())
       expect(problems, problems.join('\n')).toEqual([])
-      // 1.9.2 (113.9): the two extra pages are there, and neither is a stage file
-      expect([...EXTRA_PAGES].map((name) => existsSync(join(STAGE_DIR, name)) && !stageNames().includes(name))).toEqual([true, true])
+      // 1.9.2 (113.9): the extra pages are there, and none is a stage file
+      expect([...EXTRA_PAGES].map((name) => existsSync(join(STAGE_DIR, name)) && !stageNames().includes(name))).toEqual([true, true, true, true])
     })
 
     it('fails on a stage file over either limit, the core over either limit, and a sixth file', () => {

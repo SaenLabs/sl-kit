@@ -14,8 +14,11 @@
 //     the package manager (`--prefix app`) or a `cd`, the package.json files up to 3 folders down are read too.
 // Any other quoted argument is one word and never a command: `git commit -m "fix npm run e2e"` runs. It does not see
 // what a script file or another program starts.
-// IN A FULL CHECK the command runs: the lease it is in belongs to a full check that is going (class final, named by
-// its run id, or `<run id> review <id>` / `<run id> no-review` on an epic's integration branch, whose folder in the state folder has `started` and no `result`); or, for a check with no lease of its
+// IN A FULL CHECK the command runs: the lease it is in belongs to a full check that is going (class final or release,
+// named by its run id, or `<run id> review <id>` / `<run id> no-review` on an epic's integration branch, or a 1.9.8
+// release or ruled run's label, `<run id> rel <V> rv <8 hex>`, `<run id> rv <8 hex> ruling <8 hex>`, `<run id> no-review
+// ruling <8 hex>` or `<run id> ruling <8 hex>`, its run id cut from its end to fit 64 but kept at least to its time
+// (runOfLabel); whose folder in the state folder has `started` and no `result`); or, for a check with no lease of its
 // own (within another lease, or the broker refused it), its SAEN_CUT_FILE is in the folder of such a run.
 // With SAEN_BROKER=off broker.mjs reads no settings, so it does not ask here.
 //
@@ -118,31 +121,45 @@ export function fitsWord(pattern, word, first) {
 }
 const holds = (words, pattern) => words.some((_, at) => pattern.every((one, n) => at + n < words.length && fitsWord(one, words[at + n], n === 0)))
 
-/** Whether the full check `runId` is going: its folder has `started` and no `result`. */
+const CUT_RUN = /^w[0-9a-f]{12}-\d{8}T\d{9}(?:-[0-9a-f]{0,7})?$/ // a run id cut from its end, kept at least to its time
+const OLD_REST = /^(?:review r[0-9a-f]{12}|no-review)$/ // review-gate.mjs labelOf (118.2); review-record.mjs ID
+const NEW_REST = /^(?:rel \d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,40})?(?: rv [0-9a-f]{8})?|(?:rv [0-9a-f]{8} |no-review )?ruling [0-9a-f]{8})$/
+
+/** Whether the full check `runId` (a run id, or one cut from its end: any run it starts) is going: its folder has
+ * `started` and no `result`. */
 function going(state, runId) {
-  if (!RUN_ID.test(runId ?? '')) return false
+  const whole = RUN_ID.test(runId ?? '')
+  if (!whole && !CUT_RUN.test(runId ?? '')) return false
   return attempt(() => readdirSync(join(state.path, 'checks')), []).some((repo) => {
-    const has = (name) => attempt(() => state.read(`checks/${repo}/${runId}/${name}`)) !== null
-    return has('started') && !has('result')
+    const runs = whole ? [runId] : attempt(() => readdirSync(join(state.path, 'checks', repo)), []).filter((one) => RUN_ID.test(one) && one.startsWith(runId))
+    return runs.some((run) => {
+      const has = (name) => attempt(() => state.read(`checks/${repo}/${run}/${name}`)) !== null
+      return has('started') && !has('result')
+    })
   })
 }
-/** The run id of a final lease's label: the label itself, or its first word when the rest is exactly `review <review
- * id>` or `no-review` (review-gate.mjs labelOf, 118.2); else null. */
+/** The run id of a full run's label: the label itself; its first word when the rest is exactly `review <review id>` or
+ * `no-review` (1.9.7's); or its first word, the run id possibly cut from its end, when the rest is a 1.9.8 shape
+ * (full-run-rule.mjs labelOf: `rel <V>` with ` rv <8 hex>` or not, `rv <8 hex> ruling <8 hex>`, `no-review ruling <8
+ * hex>`, `ruling <8 hex>`); else null. */
 export function runOfLabel(what) {
   if (typeof what !== 'string') return null
   if (RUN_ID.test(what)) return what
-  const [run, ...rest] = what.split(' ')
-  return RUN_ID.test(run) && /^(?:review r[0-9a-f]{12}|no-review)$/.test(rest.join(' ')) ? run : null // review-record.mjs ID
+  const [run, ...words] = what.split(' ')
+  const rest = words.join(' ')
+  if (RUN_ID.test(run) && OLD_REST.test(rest)) return run
+  return (RUN_ID.test(run) || CUT_RUN.test(run)) && NEW_REST.test(rest) ? run : null
 }
 /** Whether the caller runs in a full check. See the top of this file. */
 export function inFullCheck(lease, system) {
   const state = attempt(() => openState(system))
   if (state === null) return false
   const held = lease === null ? null : attempt(() => JSON.parse(state.read(`leases/${lease}.json`)?.toString() ?? 'null'))
-  if (held?.class === 'final' && going(state, runOfLabel(held.what))) return true
+  if ((held?.class === 'final' || held?.class === 'release') && going(state, runOfLabel(held.what))) return true
   const cut = system.env().SAEN_CUT_FILE
   if (typeof cut !== 'string' || !resolve(cut).startsWith(`${join(state.path, 'checks')}/`)) return false
-  return going(state, basename(resolve(cut, '..')))
+  const folder = basename(resolve(cut, '..'))
+  return RUN_ID.test(folder) && going(state, folder) // a cut id only in a label
 }
 
 export const onlyLine = (pattern) =>

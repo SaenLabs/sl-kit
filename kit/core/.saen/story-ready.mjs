@@ -92,6 +92,7 @@ import { openRepo } from './opt-in.mjs'
 import { gate, verdictLines } from './approvals.mjs'
 import { byHand, guardListed, onlyNotChecked } from './approvals-mockups.mjs'
 import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-ready-records.mjs'
+import { storyReadyLines } from './plan-spec.mjs'; import { attackOwed } from './rereview-gate.mjs' // kit 1.9.8, under rules198: the story's spec check and its ticked break-it items; an added story's design attack (119.20)
 const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 const NAME = 'story-ready'
@@ -380,6 +381,7 @@ async function check(system, asked) {
     }
   }
   findings.push(...(found?.lines ?? []))
+  findings.push(...storyReadyLines(root, storyPath, text), ...attackOwed(root, null, storyPath, 'HEAD'))
   const approved = await approvals(system, asked, root)
   const blocked = settings.error !== undefined
   if (findings.length === 0 && approved.allowed && !blocked) system.out(`${NAME}: ready (${counted} items)\n`)

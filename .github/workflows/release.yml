@@ -21,12 +21,12 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    # the rest group runs about 18 minutes on a hosted runner (CI allows 20); 15 cancelled the 1.9.7 release run
+    # at least ci.yml's test job's limit (20): 15 cancelled the 1.9.7 release run, whose rest group ran about 18 minutes
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        group: [full-check, run-ledger, command-guard, fix-lane-and-turn, budget, rest]
+        group: [full-check, run-ledger, command-guard, fix-lane-and-turn, slow-a, slow-b, budget, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,10 +39,13 @@ jobs:
       - run: node scripts/test-group.mjs "$TEST_GROUP"
         env:
           TEST_GROUP: ${{ matrix.group }}
+          # this job's timeout-minutes: a group that runs over 60% of it fails the job (scripts/test-group.mjs)
+          TEST_GROUP_LIMIT_MINUTES: 25
 
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # at least ci.yml's checks job's limit (tests/workflows.test.mjs)
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
