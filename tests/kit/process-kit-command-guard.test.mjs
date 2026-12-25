@@ -2465,12 +2465,13 @@ describe('119.19 DW-9: kill $(lsof -tiTCP:<port> -sTCP:LISTEN), alone, is judged
       expect(await run(command)).toEqual([command, 2, KILL_LINE])
     }
   }, 120_000)
-  it('B-11: a port the machine file protects is refused; another port passes; a bad machine file refuses every port', async () => {
+  it('B-11, S-L6: a port the machine file protects is refused with a line saying the form checks only that, naming stop-server.mjs; a bad machine file refuses every port', async () => {
+    const LISTEN_LINE = 'command-guard: kill $(lsof -tiTCP:<port> -sTCP:LISTEN) checks only that the port is not one the machine file (prod.protected.ports) protects, and this port is, or the machine file cannot be read. Its listener may not be yours: node .saen/stop-server.mjs <port> makes the full checks (only your own listener, in your work tree).\n'
     const run = lab(JSON.stringify({ prod: { protected: { ports: [3000] } } }))
-    expect(await run(form(3000))).toEqual([form(3000), 2, KILL_LINE])
+    expect(await run(form(3000))).toEqual([form(3000), 2, LISTEN_LINE])
     expect(await run(form(3001))).toEqual([form(3001), 0, ''])
     const bad = lab('not json\n')
-    expect(await bad(form(3001))).toEqual([form(3001), 2, KILL_LINE])
+    expect(await bad(form(3001))).toEqual([form(3001), 2, LISTEN_LINE])
   }, 60_000)
   it('prod-guard.mjs that cannot load: refused; so is the form in the kit\'s own guard folder (no prod-guard.mjs beside it)', async () => {
     const [command, status] = await lab(undefined, ['prod-guard.mjs'])(form(3000))

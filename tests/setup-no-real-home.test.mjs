@@ -242,6 +242,30 @@ describe('DW-3: node children load the setup too', () => {
   })
 })
 
+describe('the end of each test file removes its temp home (macOS left an empty kit-test-home-* for each file)', () => {
+  it('dropHome removes the home and sets HOME, XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL back to their values before', () => {
+    const env = childEnv({ GIT_CONFIG_GLOBAL: '' })
+    for (const name of ['HOME', 'XDG_CONFIG_HOME']) delete env[name]
+    const r = node(`import { existsSync } from 'node:fs'; const s = await import(${JSON.stringify(SETUP_URL)}); const home = s.testHome(); s.dropHome()
+console.log(JSON.stringify({ home, there: existsSync(home), after: s.testHome(), HOME: process.env.HOME ?? null, XDG: process.env.XDG_CONFIG_HOME ?? null, git: process.env.GIT_CONFIG_GLOBAL }))`, env)
+    const seen = JSON.parse(r.stdout)
+    expect(seen.home).toMatch(/kit-test-home-/)
+    expect(seen).toEqual({ home: seen.home, there: false, after: null, HOME: null, XDG: null, git: '' })
+  })
+  it('a vitest run of one test file leaves no kit-test-home-* folder in its temp folder', () => {
+    const dir = temp('kit-119-pr-tmp-')
+    const config = join(dir, 'vitest.config.mjs')
+    fs.writeFileSync(config, `export default { test: { root: ${JSON.stringify(REPO)}, include: ['tests/fixtures/kit/no-real-home-end.fixture.mjs'], setupFiles: [${JSON.stringify(join(HERE, 'setup', 'no-real-home.mjs'))}] } }\n`)
+    const env = { ...childEnv({ TMPDIR: dir }), NODE_OPTIONS: '' }
+    for (const name of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL']) delete env[name] // so each worker makes a home of its own there
+    const r = spawnSync(process.execPath, [join(REPO, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--config', config, '--root', REPO],
+      { cwd: REPO, encoding: 'utf8', timeout: 120_000, env })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toMatch(/1 passed/)
+    expect(fs.readdirSync(dir).filter((name) => name.startsWith('kit-test-home-'))).toEqual([])
+  }, 150_000)
+})
+
 describe('DW-4: the real-home watch (a globalSetup), on CI only', () => {
   const fixture = () => {
     const home = temp()

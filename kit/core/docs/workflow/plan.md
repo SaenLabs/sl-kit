@@ -106,9 +106,14 @@ batch check (`docs/WORKFLOW.md`, "Check order"). The rules:
 
 Each story's release checks are planned with it: what `release-checks.mjs add` will register for it (§ 4).
 
-**The design attack is the plan review**, one per epic. After the stories and the batch plan, and after the collision
-check (rule 1), one fresh **Fable** agent attacks the whole plan once: the design, whether any builder can build each
-story with no design choice of its own, the threat cases of risky stories, limits and numbered risks. Its brief carries
+**The spec check comes first.** Commit the stories and `BATCHES.md`, then run `node .saen/plan-gate.mjs check --epic
+<folder>`: it prints each problem of the tight-spec bar below at HEAD and exits 1 while there is one. Fix them before
+the attack, so the attack judges a plan that can pass.
+
+**The design attack is the plan review**, one per epic. After the stories and the batch plan, the spec check and the
+collision check (rule 1), one fresh **Fable** agent attacks the whole plan once: the design, whether any builder can
+build each story with no design choice of its own, the threat cases of risky stories, limits and numbered risks. Its
+brief carries
 `Stage: design-attack`. Record it: `node .saen/review-record.mjs start --epic <folder> --commit <plan commit> --kind
 design-attack`, then `done --id <id> --findings <ids|none>` (ids `<story id>-<H|M|L><n>` or `E-<H|M|L><n>`), and
 `fixed --id <id> --commit <sha>` once for the commit that writes the findings into the stories. The plan is shown after

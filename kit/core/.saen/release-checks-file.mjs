@@ -181,7 +181,8 @@ function commitFiles(top, commit, folder, system) {
   }
   return { files }
 }
-/** next/'s files on disk: Map path -> text, or { error }. A link anywhere on the way, or a file not regular, refuses. */
+/** next/'s files on disk: Map path -> text, or { error }. A link anywhere on the way, or a file not regular, refuses.
+ * A name that starts with a dot (.DS_Store, an editor's swap file) is not a checklist file and is left out (F-L4). */
 export function diskFiles(top) {
   const files = new Map()
   for (const folder of ['docs', 'docs/releases', ROOT, NEXT]) {
@@ -189,7 +190,7 @@ export function diskFiles(top) {
     if (info === undefined) return { files }
     if (!info.isDirectory()) return { error: `${folder} is ${info.isSymbolicLink() ? 'a link' : 'not a folder'}` }
   }
-  for (const name of readdirSync(join(top, NEXT)).sort()) {
+  for (const name of readdirSync(join(top, NEXT)).filter((one) => !one.startsWith('.')).sort()) {
     const path = `${NEXT}/${name}`
     let fd
     try {

@@ -526,7 +526,11 @@ What else the command guard refuses, each with one fixed line (one line when pri
   Since kit 1.9.1 `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`,
   or an executable under a `claude/versions/` folder), an ancestor of a live Claude program, a port in
   `standingServices` of this work tree or of any repo the watchman knows, and settings it cannot read; just before
-  the signal it reads each listener again (pid, start time, port) and signals nothing when one changed;
+  the signal it reads each listener again (pid, start time, port) and signals nothing when one changed.
+  Since kit 1.9.8 the guard takes `kill $(lsof -tiTCP:<port> -sTCP:LISTEN)` alone, but that form checks only that the
+  port is not one the machine file protects (`prod.protected.ports`): whose listener it is, and every check above, are
+  `stop-server.mjs`'s alone, so use `stop-server.mjs` to stop a server. A protected port, or a machine file that cannot
+  be read, is refused with a line of its own (the second line below);
 - a checked program redefined as a function or an alias;
 - text given to a shell that the guard cannot read;
 - an inline program that names a hook, a gate, `git push` or `commit`, or a process-stopping action;
@@ -537,6 +541,9 @@ What else the command guard refuses, each with one fixed line (one line when pri
 ```
 command-guard: stop processes by PID or port: node .saen/stop-server.mjs <port>, kill <pid> or pkill -P <pid>. A name or pattern
 also matches other sessions. An alert is not permission to stop a process: stop only what you started.
+command-guard: kill $(lsof -tiTCP:<port> -sTCP:LISTEN) checks only that the port is not one the machine file
+(prod.protected.ports) protects, and this port is, or the machine file cannot be read. Its listener may not be yours:
+node .saen/stop-server.mjs <port> makes the full checks (only your own listener, in your work tree).
 command-guard: a program this guard checks must not be redefined as a function or an alias.
 command-guard: the text given to a shell cannot be read. Run the command directly.
 command-guard: an inline program must not name hook, gate, git push or commit, or process-stopping actions.

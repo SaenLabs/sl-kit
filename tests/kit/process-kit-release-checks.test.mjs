@@ -136,8 +136,8 @@ describe('DW-1, DW-4, DW-6, DW-8: the files, add, start and close (live row R1)'
     expect(lab.read(`${NEXT}/_release.md`)).toMatch(new RegExp(`\\| start \\| 1\\.0\\.0 \\| [^|]+ \\| \\{"commit":"${head}"\\} \\| [0-9a-f]{16} \\|\\n$`))
     const run = lab.passRun()
     expect((await lab.run('tick', '--id', '12-1', '--evidence', `run:${run.id}`, '--evidence', 'test:tests/billing.test.mjs')).code).toBe(0)
-    lab.say('I checked it: the phone checkout works end to end')
-    const ticked = await lab.run('tick', '--id', '13-1', '--evidence', 'quote:the phone checkout works end to end')
+    lab.say('I checked 13-1: the phone checkout works end to end')
+    const ticked = await lab.run('tick', '--id', '13-1', '--evidence', 'quote:13-1: the phone checkout works end to end')
     expect(ticked, ticked.err).toMatchObject({ code: 0, out: ['ticked: 13-1'] })
     expect((await lab.run('status')).out).toEqual(['12-1 12-demo ticked the billing page', '13-1 13-other ticked checkout on a phone', 'entries: 0 open, 2 ticked'])
     const closed = await lab.run('close', '--version', '1.0.0')
@@ -335,16 +335,18 @@ describe('DW-4, DW-5: add, correct and status', () => {
 })
 
 describe('DW-7: tick, after start and the release run, by the evidence of its kind', () => {
-  /** Epic 12's entries, each of one evidence kind, merged and started; the files of the evidence after the entries. */
+  /** Epic 12's entries, each of one evidence kind, merged and started. In the real order (F-H7): the test is committed
+   * before the entries are added; the screenshot and the live-row file after them. */
   const started = async () => {
     const lab = new Lab()
+    lab.write('docs/shots/old.png', 'png')
+    lab.commit('tests/billing.test.mjs', 'test\n')
     await lab.epic(EPIC, [ROUTE, MANUAL,
       ['--what', 'home screen', '--verify', 'screen:/home', '--evidence', 'screenshot'],
       ['--what', 'signup flow', '--verify', 'flow:signup', '--evidence', 'log-line'],
       ['--what', 'the phone row', '--verify', 'device:iphone', '--evidence', 'live-row']], () => {
       lab.write('docs/shots/home.png', 'png')
-      lab.write('docs/proof.md', '| R1 | PASS | the phone row |\n| R2 | FAIL | x |\n')
-      lab.commit('tests/billing.test.mjs', 'test\n')
+      lab.commit('docs/proof.md', '| R1 | PASS | the phone row |\n| R2 | FAIL | x |\n')
     })
     expect((await lab.run('start', '--version', '1.0.0')).code).toBe(0)
     return lab
@@ -374,12 +376,13 @@ describe('DW-7: tick, after start and the release run, by the evidence of its ki
     expect((await lab.run('tick', '--id', '12-1', '--evidence', `run:${good.id}`, '--evidence', 'test:tests/billing.test.mjs')).err).toMatch(/already ticked/)
   })
 
-  it('B-4: file evidence whose last commit is older than the entry (a file touched), outside the repo, or a link: refused', async () => {
+  it('B-4: a screenshot whose last commit is older than the entry (a file touched), a test outside the repo, not a test, or a link: refused', async () => {
     const lab = await started()
     const run = lab.passRun()
     const tick = (path) => lab.run('tick', '--id', '12-1', '--evidence', `run:${run.id}`, '--evidence', `test:${path}`)
-    utimesSync(join(lab.top, 'tests/old.test.mjs'), new Date(), new Date())
-    expect((await tick('tests/old.test.mjs')).err).toMatch(/tests\/old\.test\.mjs's last commit [0-9a-f]{12} does not descend from the entry's commit/)
+    utimesSync(join(lab.top, 'docs/shots/old.png'), new Date(), new Date())
+    expect((await lab.run('tick', '--id', '12-3', '--evidence', `run:${run.id}`, '--evidence', 'screenshot:docs/shots/old.png')).err)
+      .toMatch(/docs\/shots\/old\.png's last commit [0-9a-f]{12} does not descend from the entry's commit/)
     expect((await tick('../outside.test.mjs')).err).toMatch(/is not a path inside the repo/)
     expect((await tick('app/billing.js')).err).toMatch(/app\/billing\.js is not a test file/)
     lab.git('checkout', '-q', '-b', 'side')
@@ -404,19 +407,47 @@ describe('DW-7: tick, after start and the release run, by the evidence of its ki
     expect((await tick('12-4', `run:${run.id}`, `log-line:${run.id}:signup flow passed`)).code).toBe(0)
     expect((await tick('12-5', `run:${run.id}`, 'live-row:R2@docs/proof.md')).err).toMatch(/has no PASS line of R2/)
     expect((await tick('12-5', `run:${run.id}`, 'live-row:R1@docs/proof.md')).code).toBe(0)
-    expect((await tick('12-2', 'quote:the phone checkout works')).err).toMatch(/no owner message newer than the start row holds that quote/)
-    lab.say('yes, the phone checkout works')
-    expect((await tick('12-2', 'quote:the phone checkout works')).code).toBe(0)
+    expect((await tick('12-2', 'quote:12-2 the phone checkout works')).err).toMatch(/no owner message newer than the start row holds that quote/)
+    lab.say('yes, 12-2 the phone checkout works')
+    expect((await tick('12-2', 'quote:12-2 the phone checkout works')).code).toBe(0)
     expect((await lab.run('status')).out.at(-1)).toBe('entries: 1 open, 4 ticked')
+  })
+
+  it('S-L4: a manual tick\'s quote holds the entry id as a word; an owner message without it, or with another id, does not tick', async () => {
+    const lab = await started()
+    lab.passRun()
+    lab.say('yes, the phone checkout works; and 12-21 too')
+    for (const quote of ['quote:the phone checkout works', 'quote:and 12-21 too', 'quote:x12-2 phone checkout']) {
+      const ran = await lab.run('tick', '--id', '12-2', '--evidence', quote)
+      expect([quote, ran.code, ran.err]).toEqual([quote, 1, expect.stringMatching(/the quote does not name entry 12-2: quote owner words that hold the id/)])
+    }
+    lab.say('12-2: the phone checkout works for me')
+    expect((await lab.run('tick', '--id', '12-2', '--evidence', 'quote:12-2: the phone checkout works')).code).toBe(0)
+  })
+
+  it('F-H7: a test committed before the entry was added (the usual order) ticks; a test the start commit does not hold is refused', async () => {
+    const lab = new Lab()
+    lab.commit('tests/early.test.mjs', 'test\n')
+    await lab.epic(EPIC, [ROUTE])
+    lab.git('checkout', '-q', '-b', 'later')
+    lab.commit('tests/later.test.mjs', 'test\n')
+    lab.git('checkout', '-q', 'main')
+    expect((await lab.run('start', '--version', '1.0.0')).code).toBe(0)
+    const run = lab.passRun()
+    const tick = (path) => lab.run('tick', '--id', '12-1', '--evidence', `run:${run.id}`, '--evidence', `test:${path}`)
+    expect((await tick('tests/later.test.mjs')).err).toMatch(/tests\/later\.test\.mjs is not a tracked file at [0-9a-f]{12}/)
+    const ticked = await tick('tests/early.test.mjs')
+    expect(ticked.code, ticked.err).toBe(0)
   })
 
   it('an owner quote older than the start row does not count', async () => {
     const lab = new Lab()
     await lab.epic(EPIC, [MANUAL])
-    lab.say('the phone checkout works for me')
+    lab.say('12-1: the phone checkout works for me')
     await lab.run('start', '--version', '1.0.0')
     lab.passRun()
-    expect((await lab.run('tick', '--id', '12-1', '--evidence', 'quote:the phone checkout works')).code).toBe(1)
+    const old = await lab.run('tick', '--id', '12-1', '--evidence', 'quote:12-1: the phone checkout works')
+    expect([old.code, old.err]).toEqual([1, expect.stringMatching(/no owner message newer than the start row holds that quote/)])
   })
 })
 
@@ -432,6 +463,22 @@ describe('DW-6, DW-9: start\'s checks and the writes', () => {
     expect((await lab.run('start', '--version', '1.0.0')).err).toMatch(/has changes that are not committed/)
     rmSync(join(lab.top, 'docs/releases/checks/stray.md'))
     expect((await lab.run('start', '--version', '1.0.0')).code).toBe(0)
+  })
+
+  it('F-L4: a dot-file in next/ (.DS_Store) is no checklist file: start, tick, status and close go on and leave it', async () => {
+    const lab = new Lab()
+    await lab.epic(EPIC, [MANUAL])
+    writeFileSync(join(lab.top, NEXT, '.DS_Store'), 'Bud1\0\0')
+    writeFileSync(join(lab.top, NEXT, '._12-demo.md'), 'x\0')
+    const started = await lab.run('start', '--version', '1.0.0')
+    expect(started.code, started.err).toBe(0)
+    lab.passRun()
+    lab.say('12-1 works on the phone, checked')
+    expect((await lab.run('tick', '--id', '12-1', '--evidence', 'quote:12-1 works on the phone')).code).toBe(0)
+    expect((await lab.run('status')).out.at(-1)).toBe('entries: 0 open, 1 ticked')
+    const closed = await lab.run('close', '--version', '1.0.0')
+    expect(closed, closed.err).toMatchObject({ code: 0, out: ['closed: release 1.0.0; 2 files moved to docs/releases/checks/1.0.0/'] })
+    expect(existsSync(join(lab.top, NEXT, '.DS_Store'))).toBe(true)
   })
 
   it('B-9: docs/releases/checks a link to a folder outside the repo: every write refused, nothing written', async () => {

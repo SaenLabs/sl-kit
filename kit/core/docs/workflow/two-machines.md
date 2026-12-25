@@ -37,8 +37,9 @@ stale stack is reset and asked again; one still not fresh is not handed out. A s
 with its last lines and not started again for 30 minutes. A branch whose `commands.stackFresh` differs from the default
 branch's gets no stack.
 
-Take a stack for a hand test as `node .saen/broker.mjs run --needs stack --what 'hand test (<name>)' -- <command>`, so
-its stack is reset when the lease ends.
+Take a stack for a hand test as `node .saen/broker.mjs run --needs stack --what 'hand test <name>' -- <command>`, so
+its stack is reset when the lease ends. Keep a label free of parentheses: a 1.9.8 broker takes them, but a 1.9.7 broker
+on the same machine does not count such a lease.
 
 ## The session notice and the watchman
 
@@ -57,10 +58,14 @@ For an epic under the 1.9.8 rules, an owner approval whose session log is on ano
 1. On the machine that holds the owner's session log: `node .saen/approvals-carry.mjs write --epic <folder>`, then
    commit the carried file with the epic.
 2. On the reading machine, the owner types in a terminal outside Claude `node .saen/approvals-carry.mjs accept --epic
-   <folder>`, and answers `yes`.
+   <folder>`, and answers `yes`. The accept lines go to `<state folder>/check-records/approvals-carried/`, which the
+   command guard keeps from hand writes; it also refuses any Claude command that holds both `approvals-carry` and
+   `accept`, so only the owner, outside Claude, accepts.
 
 The carried `Ready to implement` record names the design attack of its plan (`attack`), so `write` refuses without a
-done attack of that plan on the writing machine.
+done attack of that plan on the writing machine. The plan of a carried line is the plan at the Ready record's first
+commit, so later lines in `BATCHES.md` do not void it (changes after Ready are the approved-spec rule's); the reading
+machine takes the carried attack only for a Ready record that itself counted as carried.
 
 Every check then prints that the approval was carried, the release report counts them and the watchman reports each.
 Where the log is on the machine, the log rules apply. This is a guard against mistakes, not a security boundary.

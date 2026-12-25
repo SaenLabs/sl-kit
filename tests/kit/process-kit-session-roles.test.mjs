@@ -507,10 +507,12 @@ describe('story 119.12 DW-3: epicTree reads integrationBranch from the default b
     expect(roles.epicTree(noKey.dir, '07-seven')).toBe(noKey.trees[0])
   })
 
-  it('two worktrees whose branches fit: no epic tree (integrationTree null; epicTree the main worktree)', () => {
-    const { dir } = remoteRepo({ committed: 'epic/{NN}-{slug}', branches: ['epic/07-a', 'epic/07-b'] })
+  it('F-L7: two worktrees whose branches fit: integrationTree null; epicTree the first in git\'s list, as 1.9.7', () => {
+    const { dir, trees } = remoteRepo({ committed: 'epic/{NN}-{slug}', branches: ['epic/07-a', 'epic/07-b'] })
     expect(roles.integrationTree(dir, '07-seven')).toBeNull()
-    expect(roles.epicTree(dir, '07-seven')).toBe(dir)
+    const pick = roles.epicTree(dir, '07-seven')
+    expect(trees).toContain(pick) // a linked worktree on the branch, never the main one
+    expect(roles.epicTree(trees[1], '07-seven')).toBe(pick) // the same pick from any worktree
   })
 })
 

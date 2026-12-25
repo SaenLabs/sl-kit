@@ -44,7 +44,8 @@
 // attack, the commit that writes its findings, and only when it has findings; a second `fixed` is refused, so a later
 // plan change needs a new design attack (ruling R1).
 //
-// THE GUARD LAYER. Where the repo has .saen/agent-runs.mjs (the guard layer's token log hook), `done` needs a line of
+// THE GUARD LAYER. Where the repo has .saen/agent-runs.mjs (the guard layer's token log hook), or a default ref's kit
+// lock lists the guard layer (so a deleted hook file does not turn it off), `done` of every kind needs a line of
 // the token log with the stage of the review (final-review; security-review for a security review) whose `time` is at
 // or after the start: the review agent's own run. The token logs read: docs/epics/<epic>/_evidence/agent-runs.jsonl of
 // this worktree and of the main worktree, and <git common folder>/saen/agent-runs.jsonl (as agent-runs.mjs writes
@@ -246,7 +247,7 @@ async function done(asked, top, system) {
   if (asked['owner-ruling'] !== undefined && !['final', 'security', 'fix-review'].includes(review.kind)) refuse(`a ${review.kind} review takes no --owner-ruling`)
   let attested = 'self'
   let agent = null
-  if (existsSync(join(top, '.saen', 'agent-runs.mjs')) || (attack && guardListed(top))) {
+  if (existsSync(join(top, '.saen', 'agent-runs.mjs')) || guardListed(top)) { // S-M3: every kind, as for a design attack
     const runs = loggedRuns(tokenLogs(top, review.epic), stage, Date.parse(review.start))
     if (runs.length === 0) {
       refuse(`the guard layer is on, and the token log has no run of stage ${stage} since review ${review.id} started (${review.start}): run the review agent, then done`)

@@ -288,14 +288,14 @@ describe('DW-1 release-open (H3)', () => {
 
 describe('119.19 DW-4 approval-carried', () => {
   const accept = (r, lines, repo = 'app') => {
-    mkdirSync(join(r.state, 'approvals-carried'), { recursive: true, mode: 0o700 })
-    writeFileSync(join(r.state, 'approvals-carried', `${repo}.jsonl`), lines.map((one) => `${JSON.stringify(one)}\n`).join(''), { mode: 0o600 })
+    mkdirSync(join(r.state, 'check-records', 'approvals-carried'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(r.state, 'check-records', 'approvals-carried', `${repo}.jsonl`), lines.map((one) => `${JSON.stringify(one)}\n`).join(''), { mode: 0o600 })
   }
-  const line = (extra) => ({ v: 1, time: iso(Date.now() - HOUR), epic: '8-new', record: 'Ready to implement', sha256: 'a'.repeat(64), plan: 'b'.repeat(64), ...extra })
-  it('one line per accepted carried record of the last 7 days: approval-carried: epic <folder> <record> accepted <time>', () => {
+  const line = (extra) => ({ v: 1, time: iso(Date.now() - HOUR), epic: '8-new', record: 'Ready to implement', sha256: 'a'.repeat(64), plan: 'b'.repeat(64), line: 'c'.repeat(64), ...extra })
+  it('one line per accepted carried record: approval-carried: epic <folder> <record> accepted <time>', () => {
     const r = repo()
     const [t1, t2] = [iso(Date.now() - HOUR), iso(Date.now() - 2 * HOUR)]
-    accept(r, [line({ time: t1 }), line({ record: 'Plan approved', time: t2 }), line({ time: iso(Date.now() - 8 * 24 * HOUR) }), { v: 2, epic: 'x' }])
+    accept(r, [line({ time: t1 }), line({ record: 'Plan approved', time: t2 }), { v: 2, epic: 'x' }])
     accept(r, [line({})], 'other') // a repo the pass does not know
     const l = lab(r)
     l.run()
@@ -305,12 +305,22 @@ describe('119.19 DW-4 approval-carried', () => {
     ])
     expect(l.ctx.checked.has('approval-carried')).toBe(true)
   })
+  it('S-H1: a line whose time is dated back (8 days, a year) is reported too; one at the old path outside check-records is not read', () => {
+    const r = repo()
+    const [old, older] = [iso(Date.now() - 8 * 24 * HOUR), '2025-01-01T00:00:00.000Z']
+    accept(r, [line({ time: old }), line({ record: 'Plan approved', time: older })])
+    mkdirSync(join(r.state, 'approvals-carried'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(r.state, 'approvals-carried', 'app.jsonl'), `${JSON.stringify(line({ epic: '9-old-path' }))}\n`, { mode: 0o600 })
+    const l = lab(r)
+    l.run()
+    expect(of(l, 'approval-carried').map((one) => one.subject)).toEqual([`epic 8-new Ready to implement accepted ${old}`, `epic 8-new Plan approved accepted ${older}`])
+  })
   it('no accept file: none; an accept file that is not a regular file: a note, never a finding', () => {
     const r = repo()
     const l = lab(r)
     l.run()
     expect(of(l, 'approval-carried')).toEqual([])
-    mkdirSync(join(r.state, 'approvals-carried', 'app.jsonl'), { recursive: true })
+    mkdirSync(join(r.state, 'check-records', 'approvals-carried', 'app.jsonl'), { recursive: true })
     const m = lab(r)
     m.run()
     expect(of(m, 'approval-carried')).toEqual([])

@@ -10,10 +10,11 @@
 //   evidence lines stripped), Files, Risk line, Model line and Break-it list (ticks and evidence stripped), in
 //   story-id order, then BATCHES.md; blank lines and trailing spaces are left out. README.md, STATUS.md, HANDOFF.md,
 //   _evidence/ and a story's other sections are not in it, so the Ready record's own README commit, later ticks and
-//   evidence leave it unchanged. Throws when the commit or the folder cannot be read.
+//   evidence leave it unchanged. Throws when the commit or the folder cannot be read. (Its code is in plan-spec.mjs,
+//   so the spec check reads it too; this file exports it.)
 //
-// readyLines(top, epic, { at, system, note }) -> [line]: specLines at the commit judged (`at`, HEAD by default: the
-//   question's; approvals.mjs passes the Ready record's first commit), plus THE ATTACK RULE: a done design-attack
+// readyLines(top, epic, { at, system, note, carried }) -> [line]: specLines at the commit judged (`at`, HEAD by
+//   default: the question's; approvals.mjs passes the Ready record's first commit), plus THE ATTACK RULE: a done design-attack
 //   record of the epic (review-record.mjs) whose commit's planHash, or its one `fixed` commit's, equals the planHash
 //   at the commit judged; else
 //     plan: no done design attack on this plan (node .saen/review-record.mjs start --epic <folder> --commit <commit>
@@ -22,8 +23,10 @@
 //   (attested self) counts only while the repo has no guard layer (no .saen/agent-runs.mjs, and no default ref's kit
 //   lock lists the guard); then `note` (stderr by default) gets `plan: design attack <id> is self-attested`.
 //   Throws when the commit, the folder or the review store cannot be read: the callers refuse. With no such record
-//   here, THE CARRIED ATTACK (119.19, ruling R31.4; approvals-carried-file.mjs carriedAttack) covers the plan judged
-//   when an accepted carried Ready line of the epic names an attack for that very plan hash; `note` then gets
+//   here, and only when `carried` is given ({ session, quote } of a Ready record that itself counted as carried:
+//   readyRecordState passes it; the question, ask-guard.mjs, never does: PR fix S-H1), THE CARRIED ATTACK (119.19,
+//   ruling R31.4; approvals-carried-file.mjs carriedAttack) covers the plan judged when the accepted carried Ready line
+//   of that session and quote names an attack for that very plan hash; `note` then gets
 //   `plan: design attack <id> carried from another machine (accepted <time>)`. A plan changed after it is not covered.
 //
 // attacksOn(top, epic, commit, system) -> [record]: this machine's done design-attack records covering the plan at
@@ -32,17 +35,24 @@
 // readyAt(top, epic, tip, readme) -> the first commit of `tip`'s history whose README.md holds a Ready line that the
 //   text `readme` holds (approvals.mjs's copy), or null.
 //
-// readyRecordState(found, top) -> null or a refusal text (approvals.mjs's one call, DW-6): under rules198 of the epic
-//   at its copy's commit (a work tree's HEAD), the Ready record counts only when readyLines judged at the record's
-//   first commit prints nothing. Never throws: a failure is a refusal text (fails closed).
+// readyRecordState(found, top, ready) -> null or a refusal text (approvals.mjs's one call, DW-6): under rules198 of the
+//   epic at its copy's commit (a work tree's HEAD), the Ready record counts only when readyLines judged at the record's
+//   first commit prints nothing. `ready`: the approvals check's chosen Ready entry; when it counted as carried
+//   (`carried: true`), readyLines gets its session and quote. Never throws: a failure is a refusal text (fails closed).
 //
-// Exports: planHash, attacksOn, readyLines, readyAt, readyRecordState.
-import { createHash } from 'node:crypto'
+//   node .saen/plan-gate.mjs check --epic <folder>   (PR fix F-M7) the spec problems of the epic at HEAD (plan-spec.mjs
+//   specLines), one a line, then a summary line; exit 0 when none, 1 when any, 2 for bad arguments or no epic folder.
+//   The step before the design attack (docs/workflow/plan.md).
+//
+// Exports: SYSTEM, planHash, attacksOn, readyLines, readyAt, readyRecordState, main.
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { gitEnv, SAFE_GIT } from './opt-in.mjs'
-import { commitOf, epicFiles, sectionsOf, specLines, dropEvidence } from './plan-spec.mjs'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
+import { commitOf, planHash, specLines } from './plan-spec.mjs'
+export { planHash } // planHash at the top of this file
 import { readLines, reviewsOf, SYSTEM as REVIEW_SYSTEM } from './review-store.mjs'
 import { guardListed } from './approvals-mockups.mjs'
 import { rules198 } from './rules-198.mjs'
@@ -65,38 +75,6 @@ function git(top, args) {
   return { ok: !r.error && r.status === 0, out: r.stdout ?? '' }
 }
 
-// ── the plan hash ────────────────────────────────────────────────────────────
-
-/** A part as hashed: no tick marks (with `ticks`), no evidence, no blank lines, no trailing spaces. */
-const part = (lines, ticks) => dropEvidence(lines).map((line) => line.replace(/\s+$/, ''))
-  .filter((line) => line !== '').map((line) => (ticks ? line.replace(/^- \[[xX]\]/, '- [ ]') : line)).join('\n')
-
-/** The plan hash of the epic at `commit` (planHash at the top of this file). */
-export function planHash(top, epic, commit) {
-  const files = epicFiles(top, epic, commit)
-  const hash = createHash('sha256')
-  const add = (name, text) => hash.update(`${name}\0${text ?? '\u0001missing'}\0`)
-  for (const story of files.stories) {
-    add('story', `${story.id} ${story.name}`)
-    if (story.text === null) {
-      add('unreadable', story.problem)
-      continue
-    }
-    const sections = sectionsOf(story.text)
-    const body = (name, ticks) => (sections.get(name) ?? []).map((lines) => part(lines, ticks)).join('\n\0\n')
-    add('Goal', body('Goal'))
-    add('Tasks', body('Tasks'))
-    add('Done When', body('Done When', true))
-    add('Files', body('Files'))
-    for (const field of ['Risk', 'Model']) {
-      add(field, new RegExp(`^\\*\\*${field}\\*\\*:[ \\t]*(.*?)[ \\t]*\\r?$`, 'm').exec(story.text)?.[1] ?? null)
-    }
-    add('Break-it list', body('Break-it list', true))
-  }
-  add('BATCHES.md', files.batches === null ? null : files.batches.replace(/\r\n/g, '\n'))
-  return hash.digest('hex')
-}
-
 // ── the gate ─────────────────────────────────────────────────────────────────
 
 /** True when the repo at `top` has the guard layer: its .saen/agent-runs.mjs, or a default ref's lock lists it. */
@@ -113,7 +91,7 @@ export function attacksOn(top, epic, commit, system, { want = planHash(top, epic
 }
 
 /** The Ready gate's lines for the epic at the commit judged (readyLines at the top of this file). */
-export function readyLines(top, epic, { at = 'HEAD', system, note } = {}) {
+export function readyLines(top, epic, { at = 'HEAD', system, note, carried } = {}) {
   const own = { ...REVIEW_SYSTEM, ...(system ?? {}), cwd: () => top }
   const commit = commitOf(top, at)
   const lines = specLines(top, epic, commit, undefined, own)
@@ -131,9 +109,10 @@ export function readyLines(top, epic, { at = 'HEAD', system, note } = {}) {
   const want = planHash(top, epic, commit)
   hashes.set(commit, want)
   const covering = attacksOn(top, epic, commit, system, { want, hashAt })
-  const carried = covering.length === 0 ? carriedAttack(top, epic, want, own) : null // 119.19 (R31.4): THE CARRIED ATTACK
-  if (carried !== null) {
-    ;(note ?? ((line) => process.stderr.write(`${line}\n`)))(`plan: design attack ${carried.attack} carried from another machine (accepted ${carried.accepted})`)
+  // 119.19 (R31.4): THE CARRIED ATTACK, only for a Ready record that itself counted as carried (PR fix S-H1)
+  const taken = covering.length === 0 && carried ? carriedAttack(top, epic, want, own, carried) : null
+  if (taken !== null) {
+    ;(note ?? ((line) => process.stderr.write(`${line}\n`)))(`plan: design attack ${taken.attack} carried from another machine (accepted ${taken.accepted})`)
   } else if (covering.length === 0) {
     lines.push(`plan: no done design attack on this plan (node .saen/review-record.mjs start --epic ${epic} --commit ${short(commit)} --kind design-attack)`)
   } else if (covering.every((one) => one.done.attested === 'self')) {
@@ -156,13 +135,14 @@ export function readyAt(top, epic, tip, readme) {
 }
 
 /** approvals.mjs's Ready record check (readyRecordState at the top of this file). */
-export function readyRecordState(found, top) {
+export function readyRecordState(found, top, ready) {
   try {
     const tip = found.copy.commit ?? commitOf(found.copy.root, 'HEAD')
     if (!rules198(top, found.folder, tip)) return null
     const first = readyAt(top, found.folder, tip, found.readme)
     if (first === null) return `the Ready record is in no commit of ${short(tip)}: commit README.md, then ask again (kit 1.9.8)`
-    const lines = readyLines(top, found.folder, { at: first })
+    const carried = ready?.carried === true ? { session: ready.session, quote: ready.message?.text } : undefined
+    const lines = readyLines(top, found.folder, { at: first, carried })
     if (lines.length === 0) return null
     const more = lines.length > SHOWN ? `; and ${lines.length - SHOWN} more` : ''
     const shallow = git(top, ['rev-parse', '--is-shallow-repository']).out.trim() === 'true'
@@ -172,3 +152,38 @@ export function readyRecordState(found, top) {
     return `not counted: the Ready gate cannot be judged (${why(error)})`
   }
 }
+
+// ── the command line (PR fix F-M7) ───────────────────────────────────────────
+
+const USAGE = 'usage: node .saen/plan-gate.mjs check --epic <folder>'
+const FOLDER = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+/** What `main` asks of the system. A test passes its own. */
+export const SYSTEM = Object.freeze({ cwd: () => process.cwd(), out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
+
+/** `check --epic <folder>`: the spec problems at HEAD (specLines), one a line; exit 0 none, 1 some, 2 bad use. */
+export function main(args, given = SYSTEM) {
+  const system = { ...SYSTEM, ...given }
+  const [verb, flag, folder] = args
+  if (args.length !== 3 || verb !== 'check' || flag !== '--epic' || !FOLDER.test(folder ?? '')) return system.err(`plan-gate: the arguments are missing, unknown or badly shaped\n${USAGE}\n`), 2
+  const repo = openRepo(system.cwd())
+  if (!repo.ok) return system.err(`plan-gate: ${why(repo.error)}\n`), 2
+  if (lstatSync(join(repo.top, 'docs', 'epics', folder), { throwIfNoEntry: false })?.isDirectory() !== true) return system.err(`plan-gate: no epic folder docs/epics/${folder}\n`), 2
+  try {
+    const lines = specLines(repo.top, folder, commitOf(repo.top, 'HEAD'), undefined, system.review) // review: a test's review store
+    for (const line of lines) system.out(`${why(line)}\n`)
+    system.out(lines.length === 0 ? `plan-gate: the spec of ${folder} passes at HEAD; next, its design attack\n` : `plan-gate: ${lines.length} spec problem(s) in ${folder} at HEAD\n`)
+    return lines.length === 0 ? 0 : 1
+  } catch (error) {
+    return system.err(`plan-gate: ${why(error)}\n`), 1
+  }
+}
+
+function startedFromFile() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (startedFromFile()) process.exitCode = main(process.argv.slice(2))

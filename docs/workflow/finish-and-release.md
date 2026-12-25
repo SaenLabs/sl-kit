@@ -262,8 +262,8 @@ and CI run as usual; a failing check is fixed, never bypassed. Where `optIn.loca
 `node .saen/local-gate.mjs verify` runs on the release commit (§ 4), and a repo with lean checks per epic lists its epic
 branches in `localGate.lightBranches`, so an epic branch's push runs `commands.verifyCommit`, then `commands.lint` and
 `commands.typecheck` when they are set. The coordinator pushes, then runs `post-status`. Under the 1.9.8 rules a tip
-with a green batch check passes with no full run. With `optIn.agentLimits` on too, the release's `verify` is
-its full run (the push needs its pass record); `full-check.mjs` stays for background runs during the build. The pre-push
+with a green batch check passes with no full run. The release run is `full-check.mjs start`, which writes the
+`release-run` record (§ 4); under 1.9.7 with `optIn.agentLimits` the release's `verify` is its full run. The pre-push
 hook refuses a push of a commit without a pass record, except a delete, a branch that fits `localGate.lightBranches`
 (it runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set, on the work tree),
 HEAD on a clean work tree (the hook runs `verify` itself), a switch that is off in HEAD's committed settings (an

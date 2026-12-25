@@ -44,7 +44,9 @@
 // passes here. Under rules198 it is refused:
 //   - when a subagent asks it (the payload has an agent_id, or its transcript_path is a subagent's log);
 //   - when it names no epic, or more than one: an epic is named by its folder name (`<NN>-<name>`, a folder of the
-//     repo's docs/epics/) or by `epic <NN>` with one such folder;
+//     repo's docs/epics/ or of the epic tree's: session-roles.mjs integrationTree of each epic number the text names,
+//     PR fix F-H4) or by `epic <NN>` with one such folder; the epic named is then judged (rules198, readyLines) in its
+//     epic tree, at that tree's HEAD, else in the repo;
 //   - while plan-gate.mjs readyLines prints a line for the epic (the first 5 lines and their count are printed);
 //   - when readyLines throws (its error is printed), unless an owner's own message of the session (ownerMessages of the
 //     main session's log: a typed message or an answer) within the last hour holds `ask ready anyway` and names the
@@ -160,15 +162,16 @@ export function readyQuestion(questions) {
   return texts.some((text) => READY_ASK.test(text)) ? texts.join('\n') : null
 }
 
-/** The epic folders of `repo`'s docs/epics/ that `text` names (THE READY QUESTION). */
-export function namedEpics(repo, text) {
-  let folders = []
-  try {
-    folders = readdirSync(join(repo, 'docs', 'epics'), { withFileTypes: true })
-      .filter((d) => d.isDirectory() && EPIC_FOLDER.test(d.name)).map((d) => d.name)
-  } catch {
-    return []
-  }
+/** The epic folders of `repo`'s docs/epics/ and each tree of `trees` (F-H4) that `text` names (THE READY QUESTION). */
+export function namedEpics(repo, text, trees = []) {
+  const folders = [...new Set([repo, ...trees].flatMap((top) => {
+    try {
+      return readdirSync(join(top, 'docs', 'epics'), { withFileTypes: true })
+        .filter((d) => d.isDirectory() && EPIC_FOLDER.test(d.name)).map((d) => d.name)
+    } catch {
+      return []
+    }
+  }))]
   const named = new Set()
   for (const folder of folders) {
     const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -187,8 +190,21 @@ async function readyRefusal(payload, system) {
   if (text === null) return null
   const repo = system.repo()
   try {
-    const epics = namedEpics(repo, text)
-    if (!(await system.rules198(repo, epics.length === 1 ? epics[0] : '0-no-epic-named'))) return null
+    // F-H4: an epic lives on its integration branch, often in a linked worktree: each epic number the text names is
+    // looked up there too, and the one epic named is judged at its epic tree's HEAD (this repo's when it has none)
+    const named = text.matchAll(/(?<![\w.-])0*(\d{1,4})-[A-Za-z0-9]|\bepic\s+0*(\d{1,4})(?![\w.-])/gi)
+    const numbers = [...new Set([...named].map((m) => Number(m[1] ?? m[2])))].slice(0, 8)
+    const trees = new Map()
+    // session-roles.mjs integrationTree(repo, <n>); a roles file that cannot load or has none: this repo only (the
+    // 1.9.7 rules pass here, and under 1.9.8 an epic not found is refused below: no epic named)
+    const roles = numbers.length > 0 ? await Promise.resolve().then(() => system.roles()).catch(() => null) : null
+    for (const n of typeof roles?.integrationTree === 'function' ? numbers : []) {
+      const tree = roles.integrationTree(repo, String(n))
+      if (typeof tree === 'string' && tree !== '') trees.set(n, tree)
+    }
+    const epics = namedEpics(repo, text, [...trees.values()])
+    const top = epics.length === 1 ? (trees.get(Number(EPIC_FOLDER.exec(epics[0])[1])) ?? repo) : repo
+    if (!(await system.rules198(top, epics.length === 1 ? epics[0] : '0-no-epic-named'))) return null
     const subagent = (typeof payload.agent_id === 'string' && payload.agent_id !== '') ||
       (typeof payload.transcript_path === 'string' && /\/subagents\/[^/]+$/.test(payload.transcript_path))
     if (subagent) {
@@ -203,9 +219,9 @@ async function readyRefusal(payload, system) {
     const epic = epics[0]
     let lines
     try {
-      lines = await system.readyLines(repo, epic)
+      lines = await system.readyLines(top, epic)
     } catch (error) {
-      return await ownerPass(payload, system, epic, error)
+      return await ownerPass(payload, system, epic, error, [...trees.values()])
     }
     if (!Array.isArray(lines)) throw new Error('the Ready gate gave no lines')
     if (lines.length === 0) return null
@@ -221,7 +237,7 @@ async function readyRefusal(payload, system) {
 }
 
 /** When readyLines throws: null when an owner message passes it and the pass is logged, else the refusal. */
-async function ownerPass(payload, system, epic, error) {
+async function ownerPass(payload, system, epic, error, trees = []) {
   const refused = `ask-guard: the Ready gate cannot be judged for epic ${shown(epic)} ` +
     `(${shown(error?.message ?? error)}); ` +
     'the question is refused. A message of the owner that holds "ask ready anyway" and names the epic passes it for ' +
@@ -233,7 +249,7 @@ async function ownerPass(payload, system, epic, error) {
   if (read?.ok !== true || !Array.isArray(read.messages)) return refused
   const now = system.now()
   const fits = (m) => Number.isFinite(m.time) && m.time <= now && now - m.time <= HOUR && typeof m.text === 'string' &&
-    ESCAPE.test(m.text) && namedEpics(system.repo(), m.text).includes(epic)
+    ESCAPE.test(m.text) && namedEpics(system.repo(), m.text, trees).includes(epic)
   const pass = read.messages.filter(fits).at(-1)
   if (pass === undefined) return refused
   const logged = (await system.logPass(epic, pass).catch(() => false)) === true

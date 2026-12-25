@@ -15,7 +15,7 @@
 
 import process from 'node:process'
 import { dateFits, show, TITLE } from './approvals-transcript.mjs'
-import { planHash } from './plan-gate.mjs'
+import { planHash, readyAt } from './plan-gate.mjs'
 import { commitOf } from './plan-spec.mjs'
 import { rules198 } from './rules-198.mjs'
 import { acceptStore, carriedPath, chainOf, committed, sameAccept } from './approvals-carried-file.mjs'
@@ -46,15 +46,17 @@ export function carriedFits({ key, record, session, read, tsys, scope, chosen, b
     if (text === '') return null
     const chain = chainOf(text)
     if (chain.broken) return `the carried approvals file (${carriedPath(show(found.folder))} at ${short(tip)}) has a broken chain at line ${chain.broken}; nothing in it counts`
-    const mine = chain.lines.filter((one) => one.epic === found.folder && one.record === TITLE[key] && one.session === session && one.quote === record.words)
+    const mine = chain.lines.map((one, i) => [one, chain.hashes[i]])
+      .filter(([one]) => one.epic === found.folder && one.record === TITLE[key] && one.session === session && one.quote === record.words)
     if (mine.length === 0) return null
-    const plan = planHash(top, found.folder, tip)
+    const judged = readyAt(top, found.folder, tip, found.readme) ?? tip // F-H3: the plan at the Ready record's first commit
+    const plan = planHash(top, found.folder, judged)
     const accepted = acceptStore(top, tsys).read()
     let refusal = null
-    for (const one of [...mine].reverse()) {
+    for (const [one, hash] of [...mine].reverse()) {
       const at = Date.parse(one.at)
-      const yes = accepted.filter((a) => sameAccept(one, a)).at(-1)
-      if (one.plan !== plan) refusal ??= `carried from another machine for another plan (plan ${short(one.plan)} there, ${short(plan)} at ${short(tip)}); ask the owner again`
+      const yes = accepted.filter((a) => sameAccept(one, a, hash)).at(-1)
+      if (one.plan !== plan) refusal ??= `carried from another machine for another plan (plan ${short(one.plan)} there, ${short(plan)} at ${short(judged)}); ask the owner again`
       else if (scope.start === null || at < scope.start) refusal ??= "the carried owner message is older than the epic folder's first commit"
       else if (!dateFits(record.date, at)) refusal ??= `the carried owner message (${one.at}) is not within a day of the record's date ${record.date}`
       else if (!yes) refusal ??= `carried from another machine and not accepted here: the owner runs node .saen/approvals-carry.mjs accept --epic ${show(found.folder)} in a terminal outside Claude`

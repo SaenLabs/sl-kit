@@ -233,14 +233,14 @@ export function append(record, system = SYSTEM) {
   return writeRecord(record, system, STORE)
 }
 /** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
- * line. Throws why it cannot. */
-export function appendChained(record, system, name, valid) {
+ * line. Throws why it cannot, and what `check(lines)` (given the store's [{ record, line }] under the lock) throws. */
+export function appendChained(record, system, name, valid, check = (lines) => lines) {
   const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
   if (probe > MAX_LINE) throw new Error('the record is over 1 MiB')
   const state = openState(system)
   const release = lock(state, name, system)
   try {
-    const last = chained(state, name, valid).at(-1)
+    const last = check(chained(state, name, valid)).at(-1) // a use-once rule (review-store.mjs) judged under the lock
     const path = join(state.path, name)
     const stat = lstatSync(path, { throwIfNoEntry: false })
     // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file

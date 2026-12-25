@@ -18,15 +18,15 @@
 // optIn.nightly); off: one line, exit 0, nothing written. 2. <worktreeRoot>/saen-nightly/ with reports/, run/ (0700)
 // and worktree/; worktreeRoot is resolved from the main worktree, and one with a `.git` part is refused (exit 3). A
 // folder that is a link, another user's or usable by group or others is refused (exit 1). From here every outcome but
-// an idle skip writes a report. 3. saen-nightly/lock holds the run's PID, boot id and start time: a second run while
-// that process lives is refused; the lock of a process that is gone (SIGKILL) is taken over. THE FULL RUN RULE (H6,
+// an idle or release skip writes a report. 3. saen-nightly/lock holds the run's PID, boot id and start time: a second
+// run while that process lives is refused; the lock of a process gone (SIGKILL) is taken over. FULL RUN RULE (H6,
 // main-run.mjs fullRunRule): a commit that is not a default ref's (nightly.branch on an epic branch too) is refused,
-// exit 1. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an epic's integration branch a commit no done final review
-// covers is refused (exit 1); one line says the rule (`off`). 4. main-run.mjs alreadyRan (a commit runs once) and
-// mayStart (the window and maxLoad, or idle): `skipped: <why>`, exit 0. 5. The turn: with the broker on, the lease of
-// main-run.mjs leaseSpec (holdLease); with SAEN_BROKER=off, `turn.mjs run <nightly.turn> -- /bin/sh -c 'echo held;
-// read -r line'` holds it while that sh waits on its input, which closes at the end or when this script dies.
-// mayStart is asked again after the wait.
+// exit 1; an open release (only documents since its start commit): one `skipped` line, exit 0. REVIEW RULE (1.9.7):
+// on an epic's integration branch a commit no done final review covers is refused (exit 1); one line (`off`). 4.
+// main-run.mjs alreadyRan (a commit runs once) and mayStart (window and maxLoad, or idle): `skipped: <why>`, exit 0.
+// 5. The turn: with the broker on, main-run.mjs leaseSpec's lease (holdLease); with SAEN_BROKER=off, `turn.mjs run
+// <nightly.turn> -- /bin/sh -c 'echo held; read -r line'` holds it while that sh waits on its input, which closes at
+// the end or when this script dies. mayStart is asked again after the wait.
 // 6. A leftover worktree is removed and pruned; a detached worktree of the commit is added (0700, no git hooks).
 // 7. commands.worktreeSetup (when set), then commands.verifyPr: /bin/bash -c in the worktree, each in its own group,
 // no input, the environment without GIT_* plus SAEN_RUN_DIR=saen-nightly/run (emptied first; output in run/log). One
@@ -332,11 +332,11 @@ async function held(ctx) {
   const setup = commandOf(ctx, 'worktreeSetup', false)
   const verify = commandOf(ctx, 'verifyPr', true)
   const plan = fullRunRule(ctx.top, ctx.commit) // THE RUN, step 3
-  if (plan.line !== null) ctx.out(`${NAME}: ${plan.line ?? fail(1, `${plan.refused}; nothing ran`)}`)
+  if (plan.skip !== undefined) return { result: `skipped: ${plan.skip}`, quiet: 'no report' }; if (plan.line !== null) ctx.out(`${NAME}: ${plan.line ?? fail(1, `${plan.refused}; nothing ran`)}`)
   const rule = reviewRule({ top: ctx.top, commit: ctx.commit, branch: ctx.branch }, system)
   ctx.out(`${NAME}: ${rule.refused === undefined ? rule.line : fail(1, `${rule.refused}; nothing ran`)}`)
   const may = alreadyRan(readReports(ctx.reports), ctx.commit) ? { why: `${ctx.commit.slice(0, 12)} already ran` } : mayStart(ctx.mainRun, ctx.startedAt, machineOf(system))
-  if (!may.start) return { result: `skipped: ${may.why}`, quiet: ctx.mainRun.idle !== undefined } // an idle tick: no report
+  if (!may.start) return { result: `skipped: ${may.why}`, quiet: ctx.mainRun.idle !== undefined && 'an idle tick: no report' }
   const { computer, cgroup } = system.memory()
   if (!(computer > 0) || cgroup === null) fail(1, 'the memory the run can use cannot be read; nothing ran')
   ctx.limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib).bytes
@@ -427,7 +427,7 @@ async function run(ctx) {
   try { if (lstatSync(ctx.worktree, { throwIfNoEntry: false })) facts.removed = removeWorktree(ctx) } catch { facts.removed = false } // prettier-ignore
   if (ctx.turn) await giveTurn(ctx)
   try {
-    if (facts.quiet) ctx.out(`${NAME}: ${facts.result} (an idle tick: no report)`)
+    if (facts.quiet) ctx.out(`${NAME}: ${facts.result} (${facts.quiet})`)
     else writeReport(ctx, facts)
   } finally {
     ctx.signalsOff()

@@ -440,7 +440,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
   const tsys = { ...system, carriedFits, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top), since: scope.start }
   const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); system.picked?.(states.ui ? undefined : scope.chosen?.find((c) => c.key === 'ui')?.message.time); if (stop) return stop
-  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states, after }); if (records.ready && !states.ready && keys.includes('ready')) states.ready = readyRecordState(found, settings.top) ?? undefined // 1.9.8, under rules198
+  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states, after }); if (records.ready && !states.ready && keys.includes('ready')) states.ready = readyRecordState(found, settings.top, scope.chosen?.find((c) => c.key === 'ready')) ?? undefined // 1.9.8, under rules198; a carried Ready entry takes its carried attack (S-H1)
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {

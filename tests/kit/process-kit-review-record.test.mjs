@@ -645,4 +645,20 @@ describe('119.20: the fix-review record (DW-3, DW-4) and the tiers a review\'s h
     expect(cli(lab, 'done', '--id', 'r000000000999', '--findings', 'none')).toMatchObject({ code: 1, err: expect.stringMatching(/^review-record: refused: there is no review r000000000999/) })
     expect(cli(lab, 'start', '--kind', 'fix-review', '--epic', EPIC, '--commit', commit).code).toBe(2) // no --base
   })
+
+  it('S-L5 / F-L11: under rules198 a design attack\'s hook line with a model below fable in `models` is refused; all fable: done', async () => {
+    const lab = adopted()
+    const started = await run(lab, 'start', '--kind', 'design-attack', '--epic', EPIC, '--commit', lab.final)
+    const id = started.out.at(-1)
+    const attack = (extra) => hook({ agentType: 'general-purpose', stage: 'design-attack', ...extra })
+    for (const [line, why] of [[attack({ models: ['claude-fable-5', 'claude-sonnet-5'] }), /the design-attack hook line of agent a0001 ran partly on claude-sonnet-5 \(sonnet\), below fable: a design attack that ran partly below its tier does not count; run the attack again on a Fable-tier model/],
+      [attack({ models: undefined }), /the design-attack hook line of agent a0001 has no models/]]) {
+      log(lab, [line])
+      const r = await run(lab, 'done', '--id', id, '--findings', 'none')
+      expect([r.code, r.err]).toEqual([1, expect.stringMatching(why)])
+    }
+    log(lab, [attack({})])
+    const done = await run(lab, 'done', '--id', id, '--findings', 'none')
+    expect(done.code, done.err).toBe(0)
+  })
 })

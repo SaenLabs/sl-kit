@@ -123,7 +123,7 @@ function machine(root, own = false) {
   const write = () => run(C, ['write', '--epic', FOLDER])
   const accept = (answer = 'yes', extra = {}) => run(C, ['accept', '--epic', FOLDER], { terminal: () => true, ask: async () => answer, ...extra })
   const accepted = () => {
-    const file = join(state, 'approvals-carried', `${repoOf(root).repo}.jsonl`)
+    const file = join(state, 'check-records', 'approvals-carried', `${repoOf(root).repo}.jsonl`)
     return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
   }
   return { home, state, system, run, log, logFile, check, write, accept, accepted }
@@ -235,9 +235,9 @@ describe('DW-2: approvals-carry.mjs accept, by the owner in a terminal outside C
     expect(r.out).toContain(`  Plan approved: at ${at(1)}, "${PLAN}", session ${S1}, plan ${plan.slice(0, 12)}\n`)
     expect(r.out).toContain(`  Ready to implement: at ${at(3)}, "${READY}", session ${S1}, plan ${plan.slice(0, 12)}\n`)
     const got = l.b.accepted()
-    expect(got.map((one) => Object.keys(one))).toEqual([['v', 'time', 'epic', 'record', 'sha256', 'plan'], ['v', 'time', 'epic', 'record', 'sha256', 'plan']])
-    expect(got.map(({ record, sha256 }) => [record, sha256])).toEqual([['Plan approved', sha(PLAN)], ['Ready to implement', sha(READY)]])
-    const file = join(l.b.state, 'approvals-carried', `${repoOf(l.root).repo}.jsonl`)
+    expect(got.map((one) => Object.keys(one))).toEqual([['v', 'time', 'epic', 'record', 'sha256', 'plan', 'line'], ['v', 'time', 'epic', 'record', 'sha256', 'plan', 'line']])
+    expect(got.map(({ record, sha256, line }) => [record, sha256, line])).toEqual([['Plan approved', sha(PLAN), sha(l.lines()[0])], ['Ready to implement', sha(READY), sha(l.lines()[1])]]) // S-M1
+    const file = join(l.b.state, 'check-records', 'approvals-carried', `${repoOf(l.root).repo}.jsonl`) // S-H1: inside check-records/
     const stat = lstatSync(file)
     expect([stat.isFile(), stat.mode & 0o777]).toEqual([true, 0o600])
     const again = await l.b.accept()
@@ -267,6 +267,7 @@ describe('DW-2: approvals-carry.mjs accept, by the owner in a terminal outside C
     expect([piped.status, piped.stdout]).toEqual([1, 'approvals-carry: refused: accept needs a terminal to ask the owner; nothing written\n'])
     const inClaude = spawnSync(process.execPath, [script, 'accept', '--epic', FOLDER], { cwd: l.root, env: { ...env, CLAUDECODE: '1' }, input: 'yes\n', encoding: 'utf8' })
     expect([inClaude.status, inClaude.stdout]).toEqual([1, 'approvals-carry: refused: accept is for the owner in a terminal, not a Claude Code session; nothing written\n'])
+    expect(existsSync(join(l.b.state, 'check-records', 'approvals-carried'))).toBe(false)
     expect(existsSync(join(l.b.state, 'approvals-carried'))).toBe(false)
   })
 })
@@ -346,7 +347,7 @@ describe('DW-3: on the reading machine, a carried record counts once accepted', 
     expect(r.code).toBe(1)
     expect(r.out).toContain('approvals: Plan approved: carried from another machine and not accepted here')
   })
-  it('B-9: an accepted carried Ready record, then a story\'s Done When edited and committed: the plan differs, not counted', async () => {
+  it('B-9: an accepted carried Ready record, then a story\'s Done When edited and committed: the approved-spec rule refuses it', async () => {
     const l = await carried()
     await l.b.accept()
     expect((await l.b.check()).code).toBe(0)
@@ -354,8 +355,44 @@ describe('DW-3: on the reading machine, a carried record counts once accepted', 
     l.commit('a story edit', at(25))
     const r = await l.b.check()
     expect(r.code).toBe(1)
-    expect(r.out).toMatch(/approvals: Plan approved: carried from another machine for another plan \(plan [0-9a-f]{12} there, [0-9a-f]{12} at [0-9a-f]{12}\); ask the owner again/)
-    expect(r.err).not.toContain('carried from another machine (')
+    expect(r.out).toContain('story 12.1: a line of "## Done When" was added after Ready: "- [ ] **DW-3** three')
+  })
+  it('B-9: a new Ready line committed with a plan change: the carried Plan line is for another plan, not counted', async () => {
+    const m = await carried({ recordAt: 4 }) // the records are committed at 10:04, after the plan
+    put(m.root, { [STORY('12.1')]: storyText({ done: [...DONE, '- [ ] **DW-3** three (test: `tests/c.test.mjs`)'] }) })
+    put(m.root, { [`${EPIC}/README.md`]: readme({ ready: 'ready to implement the new plan' }) })
+    m.commit('a new plan and a new Ready line', at(25))
+    await m.b.accept()
+    const r = await m.b.check()
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/approvals: the Plan record: carried from another machine for another plan \(plan [0-9a-f]{12} there, [0-9a-f]{12} at [0-9a-f]{12}\); ask the owner again/)
+  })
+  it('F-H3: a line added to BATCHES.md after the Ready record keeps the carried approvals counted (the plan at the Ready record\'s first commit)', async () => {
+    const l = await carried()
+    await l.b.accept()
+    expect((await l.b.check()).code).toBe(0)
+    put(l.root, { [`${EPIC}/BATCHES.md`]: BATCHES.replace('- **R1**: the first ruling.', '- **R1**: the first ruling.\n- **R2**: a lead ruling after Ready.') })
+    l.commit('a ruling', at(25))
+    const r = await l.b.check()
+    expect([r.code, r.out]).toEqual([0, 'approvals: approved\n'])
+    expect(r.err).toContain(carriedLine('Plan approved'))
+  })
+  it('S-M1: an accept binds the raw carried line: the same epic, record, sha256 and plan in a rewritten line is not accepted', async () => {
+    const l = await carried()
+    await l.b.accept()
+    expect((await l.b.check()).code).toBe(0)
+    const rows = l.lines().map((raw) => JSON.parse(raw))
+    let [prev, text] = [ZERO, '']
+    for (const row of rows) {
+      const raw = JSON.stringify({ ...row, time: at(40), offset: row.offset + 1, prev }) // re-chained: the chain is intact
+      text += `${raw}\n`
+      prev = sha(raw)
+    }
+    put(l.root, { [CARRIED]: text })
+    l.commit('rewritten', at(41))
+    const r = await l.b.check()
+    expect(r.code).toBe(1)
+    expect(r.out).toContain(`approvals: Plan approved: carried from another machine and not accepted here: the owner runs node .saen/approvals-carry.mjs accept --epic ${FOLDER}`)
   })
   it('B-10: a carried line whose at is older than the epic folder\'s first commit does not count; one off its record date neither', async () => {
     for (const [when, want] of [['2026-12-05T11:00:00.000Z', "the carried owner message is older than the epic folder's first commit"],
@@ -422,20 +459,36 @@ describe('R31.4: the design attack of the Ready plan, carried with the Ready rec
     const old = l.head()
     const system = { stateDir: () => l.b.state }
     const notes = []
-    expect(readyLines(l.root, FOLDER, { at: old, system, note: (line) => notes.push(line) })).toEqual([])
+    const carriedReady = { session: S1, quote: READY } // the Ready record counted as carried (approvals.mjs passes it)
+    expect(readyLines(l.root, FOLDER, { at: old, system, note: (line) => notes.push(line), carried: carriedReady })).toEqual([])
     expect(notes).toEqual([expect.stringContaining(`plan: design attack ${l.attackId} carried from another machine`)])
     put(l.root, { [`${EPIC}/BATCHES.md`]: BATCHES.replace('- **R1**: the first ruling.', '- **R1**: the first ruling.\n- **R2**: a later ruling.') })
     l.commit('a plan edit', at(25))
-    expect(readyLines(l.root, FOLDER, { system, note: () => {} })).toEqual([expect.stringMatching(/^plan: no done design attack on this plan \(node \.saen\/review-record\.mjs start --epic 12-demo/)])
-    expect(readyLines(l.root, FOLDER, { at: old, system: { stateDir: () => temp() }, note: () => {} })).toHaveLength(1) // not accepted there: not covered
+    expect(readyLines(l.root, FOLDER, { system, note: () => {}, carried: carriedReady })).toEqual([expect.stringMatching(/^plan: no done design attack on this plan \(node \.saen\/review-record\.mjs start --epic 12-demo/)])
+    expect(readyLines(l.root, FOLDER, { at: old, system: { stateDir: () => temp() }, note: () => {}, carried: carriedReady })).toHaveLength(1) // not accepted there: not covered
   })
-  it('write is refused on a machine whose Ready gate passes only by a carried attack: no done design attack of its own', async () => {
+  it('S-H1: the carried attack stands in only for a Ready record that itself counted as carried', async () => {
+    const l = await carried({ own: true })
+    await l.b.accept()
+    const old = l.head()
+    const system = { stateDir: () => l.b.state }
+    // the question (ask-guard.mjs) and a Ready record read from a log here pass no carried record: no carried attack
+    expect(readyLines(l.root, FOLDER, { at: old, system, note: () => {} })).toEqual([expect.stringMatching(/^plan: no done design attack on this plan/)])
+    expect(readyLines(l.root, FOLDER, { at: old, system, note: () => {}, carried: { session: S2, quote: READY } })).toHaveLength(1) // another session
+    expect(readyLines(l.root, FOLDER, { at: old, system, note: () => {}, carried: { session: S1, quote: 'another quote' } })).toHaveLength(1)
+    l.b.log(l.answers) // machine B now holds the owner's log: its Ready record is read from it, not carried
+    const r = await l.b.check()
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/Ready to implement: not counted: the Ready gate at its commit [0-9a-f]{12} has 1 problem\(s\): plan: no done design attack on this plan/)
+  })
+  it('write is refused on a machine with no done design attack of its own: a Ready record read from its log takes no carried attack (S-H1)', async () => {
     const l = await carried({ own: true })
     await l.b.accept()
     l.b.log(l.answers) // machine B now holds the log too, so it has its own records to carry
     const w = await l.b.write()
     expect(w.code).toBe(1)
-    expect(w.out).toMatch(/^approvals-carry: refused: no done design attack of plan [0-9a-f]{12} on this machine, so the Ready record cannot be carried \(node \.saen\/review-record\.mjs start --epic 12-demo --commit [0-9a-f]{12} --kind design-attack\); nothing written$/m)
+    expect(w.out).toMatch(/^approvals-carry: approvals: Ready to implement: not counted: the Ready gate at its commit [0-9a-f]{12} has 1 problem\(s\): plan: no done design attack on this plan \(node \.saen\/review-record\.mjs start --epic 12-demo --commit [0-9a-f]{12} --kind design-attack\)$/m)
+    expect(w.out).toContain('approvals-carry: refused: the approvals check refuses this epic here; nothing written\n')
     expect(l.lines()).toHaveLength(2)
   })
 })

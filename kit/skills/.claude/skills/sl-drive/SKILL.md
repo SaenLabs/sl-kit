@@ -46,7 +46,10 @@ the owner's answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n
 
 When every batch is green the driver runs: the units and the fail-before run; the security review (where sign-in, data
 or money changed) and the final review; their fixes, built once; the units; the batch check (the driver's `touched`
-phase; no full run on an epic); the walk; the release entries (`register`); the PR. An epic under the 1.9.7 rules has
+phase; no full run on an epic); the walk; the release entries (`register`); the PR. `register` only checks them: the
+lead adds them before it, in the epic's integration worktree (never a builder; refused in a story worktree):
+`node .saen/release-checks.mjs add --epic <folder> --what "<text>" --verify <kind:value>[,..] [--paths <pattern>[,..]]
+--evidence <kind>`, or `add --epic <folder> --none "<reason>"`, then commits `docs/releases/checks/next/<folder>.md`. An epic under the 1.9.7 rules has
 one full check there instead. The keeper writes each review's record (`node .saen/review-record.mjs start`, `done`,
 `fixed`); a full check with no done final review on the same code is refused. A red check gets its own fix round and is
 never reviewed again.

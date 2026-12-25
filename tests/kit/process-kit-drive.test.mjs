@@ -651,12 +651,14 @@ describe('119.15 DW-8: the story worktrees are set up through worktree-setup.mjs
     const f = fake(l)
     expect(await startOf(l, f)).toBe(0)
     const ran = readFileSync(join(l.base, 'setup.txt'), 'utf8').trim().split('\n')
-    expect(ran.map((line) => line.split(' ')[0])).toEqual(['1.1', '1.2'])
+    expect(ran.map((line) => line.split(' ')[0])).toEqual(['1.0', '1.1', '1.2']) // F-M12: the integration worktree first, as story 1.0
     for (const line of ran) expect(Number(line.split(' ')[1])).toBeGreaterThanOrEqual(4100)
     expect(f.calls.run.some(([file]) => file === '/bin/bash')).toBe(false) // no setup of its own any more
     const tree = join(l.base, 'wt', '1.1')
     const record = git(tree, 'rev-parse', '--path-format=absolute', '--git-path', 'saen-setup.json').stdout.trim()
     expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({ v: 1, exit: 0, command: createHash('sha256').update(text).digest('hex') })
+    const int = git(join(l.base, 'wt', '1-int'), 'rev-parse', '--path-format=absolute', '--git-path', 'saen-setup.json').stdout.trim()
+    expect(JSON.parse(readFileSync(int, 'utf8'))).toMatchObject({ v: 1, exit: 0 }) // F-M12: the driver's integration worktree is set up too
   }, 60_000)
   it('drive.mjs shrinks: under its 40,940 bytes, and it has no setup code or scriptEnvOf of its own', () => {
     const source = readFileSync(join(KIT, 'core', '.saen', 'drive.mjs'), 'utf8')

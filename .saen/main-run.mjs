@@ -24,7 +24,9 @@
 //       first-parent merge of refs/remotes/origin/<branch> after the commit of the newest `passed` report of that branch
 //       (oldest first, at most MAX_MERGES): `- <merge 12> <epic folder>` when its subject names an epic folder of
 //       docs/epics at the merge or that folder's integration branch (review-gate.mjs integrationName, the repo's
-//       integrationBranch pattern), else `- <merge 12> <subject>`. No green report yet: `- no green run on record`
+//       integrationBranch pattern), else `- <merge 12> <subject>`. A first-parent commit that is no merge (a squash
+//       merge, F-M13) is named `- <commit 12> <epic folder>` when its subject names one as above or it changes files
+//       under exactly one docs/epics/<folder>; else it is left out. No green report yet: `- no green run on record`
 //   readReports(folder)  [{ name, result, commit, branch }] of saen-nightly/reports, oldest first (the name's stamp and
 //       its -<n>); a file that is a link, not a file or not this shape is left out
 //   machineOf(system, own)  { load, cpus, leases, events, unread? }: the one-minute load and CPUs from nightly.mjs's
@@ -33,7 +35,8 @@
 //   holdLease(commit, cancelled)  a promise of { how: 'held', lease, release } (release: a promise, never rejecting),
 //       { how: 'cancelled' } (the `cancelled` promise settled while it waited) or { how: 'refused', why }
 //   fullRunRule(top, commit)  full-run-rule.mjs planRun on the run's commit: { line } (a main run, a release start
-//       commit S itself, or an epic not under the 1.9.8 rules: line null) or { refused } (any other commit, a
+//       commit S itself, or an epic not under the 1.9.8 rules: line null), { skip } (a default tip with only documents
+//       after an open release's S, such as its tick rows: a quiet skip, F-M10) or { refused } (any other commit, a
 //       nightly.branch set to an epic branch included, H6)
 //   windowWhy(window, date), loadWhy(system, maxLoad)  null, or why not (nightly.mjs's, moved here)
 //
@@ -54,7 +57,7 @@ const IDLE_CLASSES = ['builder', 'final', 'release']
 const EVENTS = ['leases/events.jsonl.1', 'leases/events.jsonl']
 const REPORT = /^(\d{4}-\d{2}-\d{2}-\d{4})(?:-(\d{1,2}))?\.md$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
-const MAX_MERGES = 50
+const [MAX_MERGES, MAX_SCAN] = [50, 500] // lines named; first-parent commits read
 const MAX_REPORT = 64 * 1024
 const pad = (n) => String(n).padStart(2, '0')
 const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -144,15 +147,17 @@ export function redSection(top, branch, reports) {
   const head = ['', '## Merged since the last green run', '']
   const green = reports.filter((one) => one.result === 'passed' && one.branch === branch).at(-1)
   if (green === undefined) return [...head, '- no green run on record']
-  const listed = git(top, ['rev-list', '--first-parent', '--merges', '--reverse', `${green.commit}..refs/remotes/origin/${branch}`])
+  const listed = git(top, ['rev-list', '--first-parent', '--parents', '--reverse', `${green.commit}..refs/remotes/origin/${branch}`])
   if (!listed.ok) return [...head, `- the last green run's commit ${green.commit.slice(0, 12)} (${green.name}) cannot be read, so no merge is named`]
-  const merges = listed.out.split('\n').filter((one) => /^[0-9a-f]{40,64}$/.test(one))
-  if (merges.length === 0) return [...head, `- none: no merge since the last green run (${green.commit.slice(0, 12)}, ${green.name})`]
-  const lines = merges.slice(0, MAX_MERGES).map((merge) => {
-    const subject = git(top, ['show', '-s', '--format=%s', merge]).out.slice(0, 200)
-    return `- ${merge.slice(0, 12)} ${epicOf(top, merge, subject) ?? subject}`
+  const lines = listed.out.split('\n').map((one) => one.split(' ')).filter(([sha]) => /^[0-9a-f]{40,64}$/.test(sha)).slice(0, MAX_SCAN).flatMap(([sha, ...parents]) => {
+    const subject = git(top, ['show', '-s', '--format=%s', sha]).out.slice(0, 200)
+    if (parents.length > 1) return [`- ${sha.slice(0, 12)} ${epicOf(top, sha, subject) ?? subject}`]
+    const touched = [...new Set(git(top, ['diff-tree', '--no-commit-id', '--name-only', '-r', sha, '--', 'docs/epics/']).out.split('\n').map((path) => path.split('/')[2]).filter((one) => one && EPIC.test(one)))]
+    const folder = epicOf(top, sha, subject) ?? (touched.length === 1 ? touched[0] : null)
+    return folder === null ? [] : [`- ${sha.slice(0, 12)} ${folder}`]
   })
-  return [...head, ...lines, ...(merges.length > MAX_MERGES ? [`- and ${merges.length - MAX_MERGES} more`] : [])]
+  if (lines.length === 0) return [...head, `- none: no merge since the last green run (${green.commit.slice(0, 12)}, ${green.name})`]
+  return [...head, ...lines.slice(0, MAX_MERGES), ...(lines.length > MAX_MERGES ? [`- and ${lines.length - MAX_MERGES} more`] : [])]
 }
 
 /** The machine as mayStart reads it (machineOf above). */
@@ -193,6 +198,9 @@ export async function holdLease(commit, cancelled) {
 export function fullRunRule(top, commit) {
   const plan = attempt(() => planRun({ top, commit }), { refused: 'full run rule: it cannot be judged' })
   if (plan.refused !== undefined) return { refused: plan.refused }
-  if (plan.kind === 'release' && plan.commit !== commit) return { refused: `full run rule: ${commit.slice(0, 12)} is not a default ref's commit (the release start commit is ${plan.commit.slice(0, 12)})` }
+  const tip = () => ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+    .some((ref) => git(top, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).out === commit)
+  if (plan.kind === 'release' && plan.commit !== commit && !tip()) return { refused: `full run rule: ${commit.slice(0, 12)} is not a default ref's tip (the release start commit is ${plan.commit.slice(0, 12)})` }
+  if (plan.kind === 'release' && plan.commit !== commit) return { skip: `the release of ${plan.version} is open (its start commit ${plan.commit.slice(0, 12)}; only documents since): the release run covers ${commit.slice(0, 12)}, no main run until it closes` }
   return { line: plan.line ?? null }
 }

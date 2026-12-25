@@ -17,6 +17,7 @@
  *    symlink, link) is judged by the entry itself (its folder resolved, its own name not followed).
  * 3. Children (DW-3). NODE_OPTIONS gets `--import=<this file's URL>`, and childEnv(extra) gives a child's env:
  *    process.env with the redirect and that option, plus `extra`.
+ * 4. The end of each test file (dropHome, through vitest's afterAll in a vitest worker): the temp home is removed.
  *
  * It changes nothing in the kit: no option, variable or setting of a normal run reaches it.
  */
@@ -176,8 +177,31 @@ export function childEnv(extra = {}) {
   return { ...env, ...extra }
 }
 
+const NAMES = ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL']
+/**
+ * The end of a test file: the temp home is removed and each of NAMES that points into it is set back to its value
+ * before the redirect (`before`), so the next file in the same worker makes a home of its own. A vitest worker is ended
+ * with a signal, so the `exit` handler of home() does not run there and left a folder for each file (macOS, 119 PR).
+ */
+export function dropHome(env = process.env, before = own.before ?? {}) {
+  const dir = own.home
+  if (!dir) return
+  own.home = null
+  for (const name of NAMES) {
+    if (typeof env[name] !== 'string' || !inside(resolve(env[name]), dir)) continue
+    if (before[name] === undefined) delete env[name]
+    else env[name] = before[name]
+  }
+  try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* left for the OS */ }
+}
+
+own.before = Object.fromEntries(NAMES.map((name) => [name, process.env[name]]))
 redirect(process.env)
 process.env.NODE_OPTIONS = withImport(process.env.NODE_OPTIONS)
+// in a vitest worker (setupFiles run once for each test file there), never in a node child: drop the home after the file
+if (globalThis.__vitest_worker__ !== undefined) {
+  try { (await import('vitest')).afterAll(() => dropHome()) } catch { /* the exit handler stays */ }
+}
 
 /** The temp home this process made, or null when its HOME was already elsewhere. */
 export const testHome = () => own.home

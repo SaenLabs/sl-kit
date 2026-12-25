@@ -240,3 +240,24 @@ describe('R7: the live proof row\'s sequence', () => {
     expect(lab.ready()).toHaveLength(1)
   })
 })
+
+describe('F-M7: node .saen/plan-gate.mjs check --epic <folder>, the step before the design attack', () => {
+  const check = (lab, args = ['check', '--epic', EPIC]) => {
+    const [out, err] = [[], []]
+    const code = GATE.main(args, { cwd: () => lab.top, out: (t) => out.push(t), err: (t) => err.push(t), review: lab.system })
+    return { code, out: out.join(''), err: err.join('') }
+  }
+  it('prints each spec problem at HEAD and exits 1; a tight plan exits 0 with the next step; the design attack is not asked for', () => {
+    const lab = new Lab()
+    expect(check(lab)).toEqual({ code: 0, out: `plan-gate: the spec of ${EPIC} passes at HEAD; next, its design attack\n`, err: '' })
+    lab.edit('Return one from the helper.', 'Return one from the helper, TBD.')
+    expect(check(lab)).toEqual({ code: 1, out: `spec: STORY-7.1 Goal: a vague word: "tbd"\nplan-gate: 1 spec problem(s) in ${EPIC} at HEAD\n`, err: '' })
+  })
+  it('bad arguments or no epic folder: exit 2 with the usage; the real command runs as the entry program', () => {
+    const lab = new Lab()
+    for (const args of [[], ['check'], ['check', '--epic'], ['take', '--epic', EPIC], ['check', '--epic', '../x']]) expect(check(lab, args).code, args.join(' ')).toBe(2)
+    expect(check(lab, ['check', '--epic', '8-none'])).toMatchObject({ code: 2, err: 'plan-gate: no epic folder docs/epics/8-none\n' })
+    const r = spawnSync(process.execPath, [join(CORE, 'plan-gate.mjs'), 'check', '--epic', EPIC], { cwd: lab.top, encoding: 'utf8', env: childEnv({ SAEN_STATE_DIR: lab.state }) })
+    expect([r.status, r.stdout]).toEqual([0, `plan-gate: the spec of ${EPIC} passes at HEAD; next, its design attack\n`])
+  })
+})

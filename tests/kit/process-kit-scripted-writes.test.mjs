@@ -44,6 +44,15 @@ describe('DW-2, B-6: in a story worktree a Bash text does not write .saen/** (th
       'node .saen/broker.mjs run --class builder --what x -- npx vitest run tests/kit/process-kit-scripted-writes.test.mjs',
     ], PASS, { cwd })
   }, 120_000)
+  it('F-M5: cd <worktree> && a broker run of a test named "copy" passes; the script word written in the same text is still refused', async () => {
+    const lab = new GuardLab()
+    const cwd = lab.worktree('wt', 'story/12.1-a')
+    await each(lab, [
+      `cd ${cwd} && node .saen/broker.mjs run --class builder --what x -- npx vitest run tests/copy.test.mjs`,
+      `cd ${cwd} && node .saen/broker.mjs run --class builder --cpu 4-8 --what x -- npx vitest run tests/kit/process-kit-copy.test.mjs tests/rename.test.mjs`,
+    ], PASS, { cwd })
+    await each(lab, [`cd ${cwd} && node .saen/broker.mjs run --what x -- cp $F .saen/broker.mjs`], REFUSED, { cwd })
+  }, 60_000)
   it('a full path into the story worktree from another folder is refused; the link is followed', async () => {
     const lab = new GuardLab()
     const wt = lab.worktree('wt', 'story/12.1-a')

@@ -30,8 +30,14 @@
 //     of H and the first default ref; H not a full commit id: one line when rules198(top, E) holds, else null.
 //     THE PARTS list below is the one place a later rule adds its part. 119.20's re-review part: the refusing lines of
 //     rereview-gate.mjs rereviewLines(top, E, H) (its informational lines refuse nothing, so they are not printed here).
+//     F-M2's part, reviewLines(top, E, H): the PR asks no full run under the 1.9.8 rules, so the 1.9.7 review rule
+//     that judged the full run (review-gate.mjs reviewRule, with H judged as E's integration branch: a done final review
+//     on H or an ancestor, with only test files and documents after it or inside a `fixed` range) is judged here:
+//       `checks: the final review comes before the epic PR on <E>'s integration branch: <why>; record the review: ...`
+//     With no unitAll on any default ref, touchedLines says so (F-M1): `checks: the default branch sets no
+//     commands.unitAll, so no batch check can be green: ...`.
 //
-// Exports: coverLines, touchedLines, prRules198, PARTS.
+// Exports: coverLines, touchedLines, reviewLines, prRules198, PARTS.
 import { batchState } from './batch-records.mjs'
 import { isDocument } from './change-map.mjs'
 import { batchFacts } from './chain-links.mjs'
@@ -41,6 +47,7 @@ import { matchesPath, readDefaultChecks } from './opt-in.mjs'
 import { appendOnly, readChecklist } from './release-checks-file.mjs'
 import { readDefaultRelease, rules198 } from './rules-198.mjs'
 import { refuses, rereviewLines } from './rereview-gate.mjs'
+import { integrationName, reviewRule } from './review-gate.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
@@ -125,14 +132,29 @@ export function touchedLines(top, epic, head, given) {
     }) // newest first
     const run = `node .saen/batch-check.mjs --epic ${epic}`
     const facts = batchFacts({ top, epic, refs: defaultRefCommits(git) }, system)
+    const line = facts.none ? `checks: the default branch sets no commands.unitAll, so no batch check can be green: set it in the ` +
+      `default branch's .saen/process.json, then ${run} (nothing falls back to a full run under the 1.9.8 rules)` : facts.line // F-M1
     for (const commit of history) {
-      if (!facts.line && batchState(facts.lines, commit.id, facts.parts).green) return []
+      if (!line && batchState(facts.lines, commit.id, facts.parts).green) return []
       if (!commit.code) continue
-      return [facts.line ?? `checks: no green batch check on ${short(commit.id)} (${run})`]
+      return [line ?? `checks: no green batch check on ${short(commit.id)} (${run})`]
     }
     return []
   } catch (error) {
     return [`checks: the batch check cannot be judged: ${why(error)}`]
+  }
+}
+
+/** The F-M2 lines: review-gate.mjs reviewRule on head, judged as the epic's integration branch (the top of this file). */
+export function reviewLines(top, epic, head, given) {
+  try {
+    const system = systemOf(given)
+    const shown = system.git(top, ['cat-file', 'blob', `${head}:.saen/process.json`])
+    const branch = integrationName(shown.status === 0 ? shown.stdout : '', epic)
+    const rule = reviewRule({ top, commit: head, branch, via: 'pr' }, system)
+    return rule.refused === undefined ? [] : [`checks: ${rule.refused}`]
+  } catch (error) {
+    return [`checks: the final review cannot be judged: ${why(error)}`]
   }
 }
 
@@ -142,6 +164,7 @@ export const PARTS = Object.freeze([
   ({ top, epic, base, head, system }) => appendLines(top, epic, base, head, system),
   ({ top, epic, head, system }) => touchedLines(top, epic, head, system),
   ({ top, epic, head, system }) => rereviewLines(top, epic, head, system).filter(refuses), // 119.20: the fix pass's re-review
+  ({ top, epic, head, system }) => reviewLines(top, epic, head, system), // F-M2: the done final review
 ])
 
 /** The epic PR rule of kit 1.9.8: null when the epic is not under the 1.9.8 rules, else its lines (the top). */

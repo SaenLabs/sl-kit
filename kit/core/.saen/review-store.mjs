@@ -14,7 +14,7 @@
 //
 // Exports: SYSTEM, STALE_MS, ID, REASON, EPIC, COMMIT, FINDING, KINDS, VERSION, AGENT, MAX_FINDINGS, isText, isLine,
 // readLines(system), reviewsOf(lines, now), hasFindings, appendReview(line, system), recordNoReview(facts, system),
-// recordRuling(facts, system), recordWhy, noReviewText(top, epics, system).
+// recordRuling(facts, system), recordWhy, usedFor(line), noReviewText(top, epics, system).
 
 import { randomBytes } from 'node:crypto'
 import process from 'node:process'
@@ -93,10 +93,26 @@ export function isLine(value) {
 export const readLines = (system = SYSTEM) =>
   chained(openState(system), storeName(system, SUFFIX), isLine).map((one) => one.record)
 
-/** Adds a line to the store of the working folder's repo; throws why it cannot. */
+/** What used an owner message, for a refusal: the builder run, the review a re-review or accept-review ruling is of,
+ * or the full run. */
+export const usedFor = (line) => (line.kind === 'builder-why' ? `for the builder run '${line.what}'`
+  : line.run === undefined ? `for the ${line.kind ?? 'ruling'} of review ${line.id}` : `for full run ${line.run}`)
+
+/** USED ONCE, under the store's lock (S-L3): a ruling line whose owner message (session and offset), or for a builder
+ * --why its quote's hex, a ruling line of the store holds already is refused, so two runs that each read the store
+ * before either writes cannot both use one message. */
+function onceOnly(line, lines) {
+  if (line.op !== 'ruling') return lines
+  const used = lines.map((one) => one.record).find((one) => one.op === 'ruling' && ((one.session === line.session && one.offset === line.offset) ||
+    (line.kind === 'builder-why' && one.hex === line.hex)))
+  if (used !== undefined) throw new Error(`that owner message was used ${usedFor(used)} already: each ruling is used once`)
+  return lines
+}
+
+/** Adds a line to the store of the working folder's repo; throws why it cannot (a used owner message too: onceOnly). */
 export function appendReview(line, system = SYSTEM) {
   if (!isLine(line)) throw new Error('the review record is not of a review record shape')
-  return appendChained(line, system, storeName(system, SUFFIX), isLine)
+  return appendChained(line, system, storeName(system, SUFFIX), isLine, (lines) => onceOnly(line, lines))
 }
 
 /** The reviews the lines describe, oldest first: { id, epic, kind, commit, start, done, fixes, state } (done: the
@@ -152,7 +168,7 @@ export const recordNoReview = ({ epic, commit, run, reason }, system = SYSTEM) =
  * message (session and offset) is used already: each is used once. */
 export function recordRuling({ epic, commit, run, session, offset }, system = SYSTEM) {
   const used = readLines(system).find((one) => one.op === 'ruling' && one.session === session && one.offset === offset)
-  if (used !== undefined) throw new Error(`that owner message was used ${used.kind === 'builder-why' ? `for the builder run '${used.what}'` : `for full run ${used.run}`} already: each ruling is used once`)
+  if (used !== undefined) throw new Error(`that owner message was used ${usedFor(used)} already: each ruling is used once`)
   return appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'ruling', epic, commit, run, session, offset }, system)
 }
 

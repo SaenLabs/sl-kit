@@ -233,4 +233,56 @@ describe('[DW-6] redSection: the merges since the last green run', () => {
     expect(redSection(l.top, 'main', [{ ...report('passed', commit), branch: 'trunk' }]).at(-1)).toBe('- no green run on record')
     expect(redSection(l.top, 'main', [report('passed', commit)]).at(-1)).toMatch(/^- none: no merge since the last green run/)
   })
+
+  it('F-M13: a squash-merged epic (a first-parent commit, no merge) is named by its subject or its one epic folder; a plain commit is left out', async () => {
+    const { redSection } = await load()
+    const l = lab()
+    const green = l.push()
+    const squash = (folder, subject) => {
+      mkdirSync(join(l.top, 'docs', 'epics', folder), { recursive: true })
+      writeFileSync(join(l.top, 'docs', 'epics', folder, 'README.md'), `# ${folder}\n`)
+      writeFileSync(join(l.top, `${folder}.js`), 'x\n')
+      l.git('add', '-A')
+      l.git('commit', '-q', '-m', subject)
+      return l.git('rev-parse', 'HEAD')
+    }
+    const a = squash('8-delta', 'Epic 8-delta: the delta pages (#5)')
+    const b = squash('9-echo', 'The echo pages (#6)')
+    writeFileSync(join(l.top, 'plain.js'), 'x\n')
+    l.git('add', '-A')
+    l.git('commit', '-q', '-m', 'a plain fix')
+    const c = l.merge('feature/epic-10-fox', '10-fox', "Merge branch 'feature/epic-10-fox'")
+    l.push()
+    expect(redSection(l.top, 'main', [report('passed', green)])).toEqual(['', '## Merged since the last green run', '',
+      `- ${a.slice(0, 12)} 8-delta`, `- ${b.slice(0, 12)} 9-echo`, `- ${c.slice(0, 12)} 10-fox`])
+  })
+})
+
+describe('F-M10: fullRunRule while a release is open', () => {
+  const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+  it('the default tip with the start row (only documents after the start commit): a skip, not a refusal; the same off main: refused', async () => {
+    const { fullRunRule } = await load()
+    const RC = await import(pathToFileURL(join(KIT, 'release-checks.mjs')).href)
+    const top = join(temp(), 'repo')
+    mkdirSync(join(top, '.saen'), { recursive: true })
+    const git = (...args) => {
+      const r = spawnSync('git', [...IDENTITY, ...args], { cwd: top, encoding: 'utf8', env: childEnv() })
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+    const commit = (message) => (git('add', '-A'), git('commit', '-q', '--allow-empty', '-m', message), git('rev-parse', 'HEAD'))
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ schemaVersion: 1 }))
+    writeFileSync(join(top, '.saen', 'process-kit.lock.json'), JSON.stringify({ kitVersion: '1.9.8' }))
+    const start = commit('one')
+    const code = await RC.main(['start', '--version', '1.0.0'], { ...RC.SYSTEM, stateDir: () => temp('kit-main-run-state-'), cwd: () => top, wall: () => Date.now(), out: () => {}, err: () => {} })
+    expect(code).toBe(0)
+    const row = commit('the release start row')
+    expect(fullRunRule(top, row)).toEqual({ skip: `the release of 1.0.0 is open (its start commit ${start.slice(0, 12)}; only documents since): the release run covers ${row.slice(0, 12)}, no main run until it closes` })
+    git('checkout', '-q', '-b', 'side')
+    mkdirSync(join(top, 'docs'), { recursive: true })
+    writeFileSync(join(top, 'docs', 'note.md'), 'x\n')
+    const side = commit('a note off main')
+    expect(fullRunRule(top, side).refused).toMatch(/^full run rule: [0-9a-f]{12} is not a default ref's tip \(the release start commit is/)
+  })
 })

@@ -743,6 +743,15 @@ describe('[119.7 DW-4] the full run rule (H6): only a default ref\'s commit', ()
     expect(lab.callLines()).toHaveLength(1)
   })
 
+  it('F-M10: while a release is open (the start row and ticks on main), each tick is a quiet skip: exit 0, one line, no report, nothing runs', async () => {
+    const lab = new Lab()
+    const start = lab.commit(lab.settings(), { files: LOCK })
+    const RC = await import(pathToFileURL(join(KIT, 'release-checks.mjs')).href)
+    expect(await RC.main(['start', '--version', '1.0.0'], { ...RC.SYSTEM, stateDir: () => temp('kit-nightly-rc-'), cwd: () => lab.repo, wall: () => Date.now(), out: () => {}, err: () => {} })).toBe(0)
+    const [tip, ran] = [lab.commit(null), lab.run()]
+    expect([ran.code, ran.err, ran.out, lab.reports(), lab.callLines()]).toEqual([0, '', `nightly: skipped: the release of 1.0.0 is open (its start commit ${start.slice(0, 12)}; only documents since): the release run covers ${tip.slice(0, 12)}, no main run until it closes (no report)\n`, [], []])
+  })
+
   it.each([['scratch', {}], ['feature/epic-5-demo', { 'docs/epics/5-demo/README.md': '# 5-demo\n' }]])(
     'nightly.branch set to %s: refused, exit 1, nothing runs', (branch, files) => {
       const lab = new Lab()

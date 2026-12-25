@@ -22,7 +22,7 @@
 // LIST FILES. An argument that ends in .txt, .list or .lst, or starts with `@`, and names a file on disk is a list file when a line of it (first 1 MiB; blank and `#`
 // lines skipped) is a check or test file; its lines are then the files named, and another line is refused. A link or unreadable file is refused. THE WAY OUT (1.9.8):
 // `--why "<reason>"`, 10 to 300 characters: any reason passes, written to the broker's event log (type `why`, with `repo`; refused when it cannot be written): a logged
-// speed bump, not a proof, counted in the release report (release-end-list.mjs). One naming the owner passes only when the text between its double quotes is an owner
+// speed bump, not a proof, counted in the release report (release-end-list.mjs). One naming the owner as its speaker (OWNER) passes only when the text between its double quotes is an owner
 // message (H7: an answer or typed message of this repo's sessions within 24 h, used once: system.ownerWhy, broker-run.mjs's full-run-rule.mjs useOwnerWhy). An
 // `R<n>` is logged as `ruling` only when on the integration branch's BATCHES.md as committed at the epic's Ready commit (M6). ONLY AN EXPLICIT `--class builder` is
 // measured and gets an end. THE LEASE END: `--for <minutes>` (1 to 240; default 30), recorded as `ends` (ISO) and printed by `broker status`; nothing here ends a lease that passes it.
@@ -39,9 +39,9 @@ import { isTestFile } from './check-records.mjs'
 import { readCommitSettings } from './opt-in.mjs'; import { setupRefusal } from './worktree-setup.mjs' // 119.15
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-export const FOR_DEFAULT = 30
 const [WHY_MIN, WHY_MAX, LIST_MAX, LIST_NAME] = [10, 300, 1024 * 1024, /\.(?:txt|list|lst)$/]
-const [OWNER, RULE_ID, READY_LINE, FOLDER, BASES] = [/\bowners?\b/i, /\bR(\d{1,3})\b/g, /^- \*\*Ready to implement\*\*: \d{4}.*$/m, /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, /^(?:feature\/epic-.+|main|master|develop|trunk)$/]
+export const FOR_DEFAULT = 30, OWNER = /\bowners?(?:'s|’s|s'|’)|\b(?:per|by|from)\s+(?:the\s+)?owners?\b|\bowners?\s+(?:said|says|asked|asks|approved|approves|agreed|agrees|wants|wanted|told|tells|ruled|rules|ruling|decided|decides|confirmed|confirms|requested|requests|chose|okayed|ok'd|accepted|allowed|gave|signed)\b/i // F-L9: the owner as the speaker ("owner said", "the owner's", "per the owner"), not the word alone; release-end-list.mjs's too
+const [RULE_ID, READY_LINE, FOLDER, BASES] = [/\bR(\d{1,3})\b/g, /^- \*\*Ready to implement\*\*: \d{4}.*$/m, /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, /^(?:feature\/epic-.+|main|master|develop|trunk)$/]
 const CHECK_DIR = /(?:^|\/)(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*(?:[^/]+\.(?:[cm]?[jt]sx?|py)|(?:run[-_])?all(?:[-_][\w-]+)?\.sh|run[-_](?:checks|e2e|journeys)[\w-]*\.sh)$/
 const [SCRIPT_FILE, INTERPRETER, KEPT] = [/\.(?:[cm]?[jt]sx?|py|sh)$/, /^(?:node|tsx|bun|bash|sh|zsh|deno|python3?)$/, /(?:^|\/)(?:checks|journeys)\//] // KEPT: never a runner there
 const bare = (path) => basename(path).replace(/\.[^.]+$/, '')

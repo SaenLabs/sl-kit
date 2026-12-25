@@ -158,7 +158,7 @@ function coverWhy(top, review, commit, patterns, system) {
  * The review rule for a run of commands.verifyPr on `commit` in the repo at `top` (THE RULE at the top of this file).
  * branch: the branch to judge besides the branches whose tip is `commit` (default: HEAD's; THE BRANCHES at the top of
  * this file); noReview: full-check.mjs's --no-review reason; run: the run's id, to record a --no-review against it;
- * via: 'full-check' adds the --no-review way to a refusal. Returns { off, line } when no judged branch is an epic's
+ * via: 'full-check' adds the --no-review way to a refusal, 'pr' names the epic PR in it. Returns { off, line } when no judged branch is an epic's
  * integration branch, { epic, review, line } when a done final review covers the run, { epic, noReview, line } when
  * --no-review starts it anyway, else { epic, refused } (for each epic; the first refusal wins).
  */
@@ -207,7 +207,8 @@ function epicRule({ top, commit, epic, noReview, run, via }, own) {
   const fixable = found.find((one) => one.fixable) // final review #5: the fix way only for a review with findings
   const fix = fixable ? `; for a fix of its findings: node .saen/review-record.mjs fixed --id ${fixable.review.id} --commit ${commit}` : ''
   const anyway = via === 'full-check' ? '; or start it anyway: node .saen/full-check.mjs start --no-review "<reason>"' : ''
-  return { epic, refused: `the final review comes before the full check on ${epic}'s integration branch: ${reason}; record the review: ${record}${fix}${anyway}` }
+  const what = via === 'pr' ? 'the epic PR' : 'the full check' // pr: epic-pr-rules.mjs reviewLines (F-M2)
+  return { epic, refused: `the final review comes before ${what} on ${epic}'s integration branch: ${reason}; record the review: ${record}${fix}${anyway}` }
 }
 
 /** The lease label of a full run (THE LEASE LABEL at the top of this file); undefined off an epic's integration branch. */

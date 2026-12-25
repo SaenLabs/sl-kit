@@ -268,13 +268,15 @@
       { "lines": 117, "bytes": 30099, "reason": "kit 1.9.2 batch 1 (113.7: the stack pool rows; its handover note moved to recipes/stack-pool.md)" }
     ],
     "core/docs/workflow/settings-release.md": [
-      { "lines": 61, "bytes": 6452, "reason": "added in kit 1.9.8 (119.1: the 1.9.8 settings, the rules switch, and three 1.9.x rows moved from settings.md, ruling R17)" }
+      { "lines": 61, "bytes": 6452, "reason": "added in kit 1.9.8 (119.1: the 1.9.8 settings, the rules switch, and three 1.9.x rows moved from settings.md, ruling R17)" },
+      { "lines": 81, "bytes": 8217, "reason": "Epic 119 PR fix pass group C: the adoption steps (F-H1), the branch cut before the adopt commit (S-L1), stackFresh at HEAD (F-M11)" }
     ],
     "core/.saen/rules-198.mjs": [
       { "lines": 228, "bytes": 12776, "reason": "added in kit 1.9.8 (119.1: readDefaultRelease and rules198)" }
     ],
     "core/.saen/main-run.mjs": [
-      { "lines": 198, "bytes": 13491, "reason": "added in kit 1.9.8 (119.7: when the main run may start, once per commit, its lease, the red-run section)" }
+      { "lines": 198, "bytes": 13491, "reason": "added in kit 1.9.8 (119.7: when the main run may start, once per commit, its lease, the red-run section)" },
+      { "lines": 206, "bytes": 14856, "reason": "Epic 119 PR fix pass group C: the quiet skip while a release is open (F-M10), squash-merged epics in the red section (F-M13)" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

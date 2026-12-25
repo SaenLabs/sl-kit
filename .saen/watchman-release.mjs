@@ -39,10 +39,11 @@
 //            the change between the default branch's last two commits that touch docs/releases/checks/, subject
 //            `checklist <12 hex>` (the newer commit). appendOnly's lines that say a file cannot be read or parsed are
 //            notes, not findings (a hand edit that changes, moves or removes a row is a finding)
-//   approval-carried (119.19, A2-H1; any epic: only approvals-carry.mjs accept writes these lines)  each line of
-//            the last 7 days in <state>/approvals-carried/<repo>.jsonl (a known repo's id; approvals-carry.mjs accept
-//            writes it): `approval-carried: epic <folder> <record> accepted <time>`, subject the same less the rule, so
-//            each accepted record is reported once (the incident stays open while the line is 7 days old or newer)
+//   approval-carried (119.19, A2-H1; any epic: only approvals-carry.mjs accept writes these lines)  each line, whatever
+//            its time (a line dated back is not hidden), in <state>/check-records/approvals-carried/<repo>.jsonl (a
+//            known repo's id; approvals-carry.mjs accept writes it): `approval-carried: epic <folder> <record> accepted
+//            <time>`, subject the same less the rule, so each accepted record is reported once (its incident stays open
+//            while the line is in the file)
 //
 // THE WATCHER ACTS (kit 1.9.2, story 113.5; the doc of watchman-rules.mjs's 1.9.2 rows, moved here in 1.9.8 for room;
 // watchman-checks.mjs runs it, and when in doubt it does nothing and reports).
@@ -316,16 +317,17 @@ function judge(ctx, known, system) {
   ctx.find(RULES, found)
 }
 
-/** approval-carried (119.19, A2-H1): each accept line of the last 7 days in <state>/approvals-carried/<repo>.jsonl. */
+/** approval-carried (119.19, A2-H1): each accept line in <state>/check-records/approvals-carried/<repo>.jsonl, whatever
+ * its time (PR fix S-H1: a line dated back is reported too). */
 function carriedFound(ctx, known, found, note) {
   if (typeof ctx.state !== 'string') return
   for (const repo of known.keys()) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(repo)) continue
-    const text = tailOf(join(ctx.state, 'approvals-carried', `${repo}.jsonl`))
+    const text = tailOf(join(ctx.state, 'check-records', 'approvals-carried', `${repo}.jsonl`))
     if (text === null) note(repo, 'carried', `the accepted carried approvals of ${repo} cannot be read`)
     for (const line of String(text ?? '').split('\n').filter(Boolean)) {
       const one = attempt(() => JSON.parse(line))
-      if (one?.v !== 1 || typeof one.epic !== 'string' || typeof one.record !== 'string' || !(Date.parse(one.time) >= ctx.now - MERGE_DAYS * DAY_MS)) continue
+      if (one?.v !== 1 || typeof one.epic !== 'string' || typeof one.record !== 'string' || typeof one.time !== 'string') continue
       const [epic, record, time] = [one.epic, one.record, one.time].map((value) => safeText(value).slice(0, 100))
       found.push({ rule: CARRIED, subject: `epic ${epic} ${record} accepted ${time}`, repo, action: `${CARRIED}: epic ${epic} ${record} accepted ${time}` })
     }

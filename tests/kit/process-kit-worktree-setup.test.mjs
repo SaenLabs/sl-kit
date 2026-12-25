@@ -101,12 +101,17 @@ describe('DW-2: worktree-setup.mjs run', () => {
     const l = lab()
     put(l.repo, '.saen/process.json', { schemaVersion: 1, commands: { worktreeSetup: `${SETUP(l.ran)}; pwd >> '${l.ran}'` } })
     git(l.repo, 'commit', '-qam', 'setup')
-    const r = l.run(['run', '--story', '1.1', '--port', '4123'], l.wt, { GIT_TRACE_X: '1', GH_TOKEN: 'secret', NPM_TOKEN: 'secret', CLAUDE_CODE_SESSION_ID: 's' })
+    const r = l.run(['run', '--story', '1.1', '--port', '4123'], l.wt, { GIT_TRACE_X: '1', GH_TOKEN: 'secret', NPM_TOKEN: 'secret', CLAUDE_CODE_SESSION_ID: 's',
+      OPENAI_API_KEY: 'secret', STRIPE_SECRET: 'secret', DB_PASSWORD: 'secret', ANTHROPIC_BASE_URL: 'secret', AWS_REGION: 'secret', KIT_KEEP_ME: 'kept' })
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toContain('worktree-setup: set up')
     expect(readFileSync(l.ran, 'utf8').split('\n')).toEqual(['1.1 4123', 'read:1', l.wt, ''])
     const env = readFileSync(`${l.ran}.env`, 'utf8')
     expect(env).not.toMatch(/^(GIT_|GH_TOKEN|NPM_TOKEN|CLAUDE)/m)
+    expect(env).not.toMatch(/secret/) // S-L7: *_KEY, *_SECRET, *PASSWORD, ANTHROPIC_*, AWS_* too
+    expect(env).toContain('KIT_KEEP_ME=kept')
+    const given = { PATH: '/bin', GH_TOKEN: 't', AWS_PROFILE: 'p', api_key: 'k', KEYS: 'x' } // the driver's push and pr steps keep them (tokens)
+    expect([WS.scriptEnv(given, '/s'), WS.scriptEnv(given, '/s', true)]).toEqual([{ PATH: '/bin', KEYS: 'x', SAEN_STATE_DIR: '/s' }, { ...given, SAEN_STATE_DIR: '/s' }])
     expect(env).toContain(`SAEN_STATE_DIR=${l.state}`)
     expect(existsSync(join(l.state, 'leases'))).toBe(false)
   })

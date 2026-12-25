@@ -41,7 +41,8 @@ describe('DW-3, B-7: a wip commit on an integration branch push is refused, nami
   it('each refspec form, -u, git -C and a cd: refused', async () => {
     const { lab, wip } = labWith('wip: half done')
     await each(lab, [`git push origin ${BRANCH}`, `git push origin HEAD:${BRANCH}`, `git push origin HEAD:refs/heads/${BRANCH}`,
-      `git push -u origin ${BRANCH}`, `git push origin ${BRANCH}:${BRANCH}`, `git push origin -- ${BRANCH}`], refusedFor(wip))
+      `git push -u origin ${BRANCH}`, `git push origin ${BRANCH}:${BRANCH}`, `git push origin -- ${BRANCH}`,
+      `git push origin heads/${BRANCH}`, `git push origin HEAD:heads/${BRANCH}`], refusedFor(wip)) // S-M2: git reads heads/<name> too
     await each(lab, [`git -C ${lab.repo} push origin ${BRANCH}`, `cd ${lab.repo} && git push origin ${BRANCH}`], refusedFor(wip), { cwd: lab.root })
   }, 120_000)
   it('Wip, a leading space, fixup!, squash! and amend!: refused', async () => {
@@ -162,6 +163,16 @@ describe('119.20 DW-8, B-1: an integration push is refused while rereviewLines p
     lab.commit('feat(12.2): const q = request.query', 'src/api/form.mjs')
     expect(await lab.guard('git push origin story/12.2-y')).toEqual(PASS)
   }, 120_000)
+  it('F-M3: untrusted-input paths set and no final review yet: a push of the integration branch passes (NO_FINAL is the PR gate\'s)', async () => {
+    const lab = new GuardLab({ settings: { layers: ['core', 'guard'], riskyPaths: { 'untrusted input': ['src/api/**'] } } })
+    lab.write('.saen/process-kit.lock.json', JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.8', layers: ['core', 'guard'], files: {} }))
+    lab.write(`docs/epics/${EPIC}/README.md`, '# 12\n')
+    lab.commit('the lock and the epic', 'src/a.js')
+    lab.remote()
+    lab.git('checkout', '-q', '-b', BRANCH)
+    lab.commit('feat(12.1): const body = request.body', 'src/api/form.mjs')
+    expect(await lab.guard(`git push origin ${BRANCH}`)).toEqual(PASS)
+  }, 60_000)
   it('a missing rereview-gate.mjs the kit lock lists refuses the push; one it does not list lets it go', async () => {
     const listed = await reviewed({ without: ['rereview-gate.mjs'], lockFiles: { '.saen/rereview-gate.mjs': '0'.repeat(64) } })
     listed.commit('fix(12.1): a plain change', 'src/app.js')

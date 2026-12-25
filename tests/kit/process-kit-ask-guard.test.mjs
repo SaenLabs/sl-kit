@@ -546,6 +546,21 @@ describe('119.8 DW-5: "Ready to implement?" waits for the Ready gate', () => {
     const [two, saidTwo] = await inProcess(dir, ready('Epic 7 and 8-eight: ready to implement?'), gate([]))
     expect([two, saidTwo]).toEqual([2, expect.stringMatching(/it names 2: 7-seven, 8-eight\./)])
   })
+  it('F-H4: an epic only on its integration branch, in a linked worktree, is named and judged in that tree', async () => {
+    const main = lab({ mode: 'single' }) // the lead's main worktree on main: no docs/epics/9-nine here
+    const tree = join(temp(), 'epic-9')
+    git(main, 'worktree', 'add', '-q', '-b', 'feature/epic-9-nine', tree)
+    mkdirSync(join(tree, 'docs', 'epics', '9-nine'), { recursive: true })
+    const judged = []
+    const seen = gate([], { rules198: async (repo, epic) => (judged.push(['rules198', repo, epic]), true), readyLines: async (repo, epic) => (judged.push(['readyLines', repo, epic]), []) })
+    for (const question of ['Epic 9: Ready to implement?', 'Is 9-nine ready to implement?']) {
+      judged.length = 0
+      expect(await inProcess(main, ready(question), seen), question).toEqual([0, ''])
+      expect(judged.map(([what, repo, epic]) => [what, realpathSync(repo), epic])).toEqual([['rules198', realpathSync(tree), '9-nine'], ['readyLines', realpathSync(tree), '9-nine']])
+    }
+    const [code, said] = await inProcess(main, ready('Epic 9: Ready to implement?'), gate(SEVEN))
+    expect([code, said]).toEqual([2, expect.stringMatching(/^ask-guard: epic 9-nine is not ready for "Ready to implement\?"/)])
+  })
   it('B-7: asked by a subagent (an agent_id, or a subagent\'s log): refused', async () => {
     const sub = `/nowhere/.claude/projects/-work-app/${LEAD}/subagents/agent-a1.jsonl`
     for (const extra of [{ agent_id: 'a1' }, { transcript_path: sub }]) {
@@ -614,5 +629,17 @@ describe('119.8 DW-8 and R6: the hook itself, with the kit\'s own modules', () =
   })
   it('under 1.9.7 (no default ref with a 1.9.8 lock) the same question passes', () => {
     expect(hook(kitLab('1.9.7'), question, STATE)).toEqual(PASS)
+  })
+  it('F-H4: the hook in the main worktree judges an epic that is only in the worktree of its integration branch', () => {
+    const dir = kitLab('1.9.8')
+    git(dir, 'rm', '-q', '-r', 'docs/epics/7-seven')
+    git(dir, 'commit', '-q', '-m', 'no epic 7 on main') // the epic lives on its integration branch only
+    const tree = join(temp(), 'epic-7')
+    git(dir, 'worktree', 'add', '-q', '-b', 'feature/epic-7-seven', tree, 'HEAD~1')
+    const [code, out, err] = hook(dir, question, STATE)
+    expect([code, out]).toEqual([2, ''])
+    expect(err).not.toContain('it names none')
+    expect(err).toMatch(/^ask-guard: epic 7-seven is not ready for "Ready to implement\?" \(kit 1\.9\.8\)/)
+    expect(err).toContain('spec: STORY-7.1 Goal: a vague word: "tbd"')
   })
 })

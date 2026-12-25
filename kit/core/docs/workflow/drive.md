@@ -101,6 +101,12 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    changed; the owner pushes`, unless every one listed is a write the lock allowed after Ready: see Limits after
    Ready); the push of the integration branch (below); under 1.9.8 the phase `register` (`drive-register.mjs
    register`: refused while the PR rule of "The PR's checks" prints a line); `gh pr create`.
+   **The release entries** are the lead's to add, never a builder's (`add` is refused in a story worktree): in the
+   epic's integration worktree, once the stories that change a user-facing path are merged and before the driver
+   reaches `register`, which only checks them, `node .saen/release-checks.mjs add --epic <folder> --what "<what
+   changed>" --verify <kind:value>[,..] [--paths <pattern>[,..]] --evidence <kind>` (kinds `route`, `flow`, `screen`,
+   `device`, `manual`; evidence `test`, `screenshot`, `log-line`, `live-row`, `manual`), or `add --epic <folder>
+   --none "<reason>"`; then commit `docs/releases/checks/next/<folder>.md`.
    **The push** is refused when the epic changes a file under `.github/workflows/`, `.saen/` or `.claude/` or one the
    settings' `judgeFiles` name, other than a write the lock allowed after Ready (`report ready: judge files changed
    (<path>); the owner pushes`), and when a commit since

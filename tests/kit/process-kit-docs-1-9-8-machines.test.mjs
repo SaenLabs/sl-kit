@@ -38,7 +38,8 @@ const SAYS = [
   'On an epic built on a Mac, a Linux-only test runs nowhere before the release run; the release run on Linux is its first run.',
   '`commands.stackFresh`',
   'not started again for 30 minutes',
-  "`node .saen/broker.mjs run --needs stack --what 'hand test (<name>)' -- <command>`",
+  "`node .saen/broker.mjs run --needs stack --what 'hand test <name>' -- <command>`",
+  'Keep a label free of parentheses', // F-L1: a 1.9.7 broker on the same machine does not count a lease whose label has one
   'its stack is reset when the lease ends',
   '`node .saen/hooks.mjs add` on that machine',
   '`watchman: alive: ...`',

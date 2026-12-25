@@ -3,7 +3,8 @@
 // readyLines, readyCommit, moved here from that file).
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins, git (through approvals-mockups.mjs) and approvals-transcript.mjs (read only). It changes
+// It uses Node built-ins, git (through approvals-mockups.mjs), approvals-transcript.mjs and plan-spec.mjs (read
+// only). It changes
 // nothing but the session log reader's cache of byte offsets. Importing it runs nothing.
 //
 // THE SPEC, for an epic under rules198 (rules-198.mjs; else approvals-after-ready.mjs THE STORIES, the 1.9.7 rule).
@@ -19,8 +20,8 @@
 //   stories`. A line added, changed (removed and added) or removed, a story removed, or one of those headings gone,
 //   added or doubled, is a row that needs the plan approved again (states.plan).
 //   The normalisation: `- [ ]`, `- [x]` and sl-verify-story's `[⚠️ unverified — …]` mark read alike; an indented
-//   `- → ...` evidence line is not compared; the `## Verification Report` section and its body are cut first; a line with
-//   struck text (`~~…~~`) is a removed line; Files lines are a set (trimmed, order ignored), the rest line by line.
+//   `- → ...` evidence line and the lines indented deeper under it are not compared (plan-spec.mjs dropEvidence);
+//   the `## Verification Report` section and its body are cut first; a line with struck text (`~~…~~`) is a removed line; Files lines are a set (trimmed, order ignored), the rest line by line.
 //   No reworded line passes (1.9.7's R107 exemption for a section that names a ruling is gone). An added story keeps
 //   1.9.7's exemptions (ruling R3): a `**Fixes batch check**` line, or a ruling it names that BATCHES.md at the approved
 //   commit records (`- **R<n>`), or one whose item in BATCHES.md now carries a "quote" (12 to 300 characters, straight
@@ -36,6 +37,7 @@
 // specChanges, byQuote, ownerLog, readyBase, changeText, specPlan, specLines.
 import { byHand, git, storiesAt, textsAt } from './approvals-mockups.mjs'
 import { ownerMessages, SYSTEM as LOG_SYSTEM, wordsFit } from './approvals-transcript.mjs'
+import { dropEvidence } from './plan-spec.mjs'
 
 const PARTS = ['Done When', 'Files', 'Break-it list']
 const TABLES = ['Contracts fixed by this plan', 'Limits shared across stories']
@@ -122,7 +124,7 @@ export function specOf(text) {
   const [body, out] = [unreported(text), new Map()]
   for (const part of PARTS) {
     const found = section(body, new RegExp(`^## ${part}$`), /^#{1,2} /)
-    const lines = found.lines.filter((l) => !/~~[^~]+~~/.test(l) && !/^\s+- \u2192/.test(l)).map((l) => l.replace(TICK, '$1[ ] '))
+    const lines = dropEvidence(found.lines).filter((l) => !/~~[^~]+~~/.test(l)).map((l) => l.replace(TICK, '$1[ ] ')) // F-H2: an evidence block, deeper lines too
     out.set(part, { count: found.count, lines: part === 'Files' ? [...new Set(lines.map((l) => l.trim()))].sort() : lines })
   }
   for (const part of ['Risk', 'Model']) out.set(part, { count: 1, lines: linesOf(body).filter((l) => l.startsWith(`**${part}**:`)) })

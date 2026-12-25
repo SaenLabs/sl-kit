@@ -148,6 +148,7 @@ function commandsOf(ctx, state, id, s) {
   const record = (story, text) => node('broker.mjs', 'run', '--record', 'own-tests', '--story', story, '--class', 'builder', '--what', `${story}-units`, '--', '/bin/bash', '-c', text)
   const runner = runnersOf(c)[0]
   const local = ctx.settings.optIn?.localGate && !isLight(state.branch, ctx.settings.localGate?.lightBranches) // L9: the push gate wants the pass record
+  const verify = kind === 'push' && local && !R198.under(ctx.tree, e, 'HEAD') // F-H5: under 1.9.8 verify is refused on an epic tip; the push takes the touched check
   if (kind === 'failbefore' && !runner) throw fail('no test runner in the repo\'s commands for the fail-before run')
   return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch, '--driven', e)],
     merge: [node('merge-story.mjs', '--epic', e, '--story', rest, '--reply', outFile(ctx, reply, 'reply'))],
@@ -158,7 +159,7 @@ function commandsOf(ctx, state, id, s) {
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
     tier: [node('review-tier.mjs', '--base', state.base, '--paths', outFile(ctx, 'tier', 'paths'))],
     gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', judgeBase((...a) => git(ctx, a), state.base))],
-    push: [...(local ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
+    push: [...(verify ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
     pr: [['gh', ['pr', 'create', '--head', state.branch, '--title', `Epic ${e}`, '--body-file', join('docs', 'epics', e, '_evidence', 'pr-body.md')]]] }[kind]
 }
 /** Why the push may not go (L2, M3, M1, L3): drive-register.mjs pushRefusal. */
@@ -406,10 +407,13 @@ async function start(ctx, o) {
   const path = String(system.env().PATH ?? '').split(':').filter((d) => isAbsolute(d) && !/[\s:"\\%$]/.test(d)) // M9
   if (!claude || [root, ctx.state.path, claude, ...path].some((p) => /[\u0000-\u001f\u007f]/.test(p))) throw fail('no claude on PATH, or a path with a control character')
   let branch = (ctx.raw.integrationBranch || 'feature/epic-{NN}-{slug}').replace('{NN}', nn).replace('{slug}', ctx.epic.slice(nn.length + 1))
+  const held = { ports: old?.ports } // the ports given out, the integration worktree's first (portFor)
   if (resolve(ctx.tree) === resolve(main)) { // Prepare (build.md step 1): the integration worktree
     ctx.tree = join(root, `${nn}-int`)
     const has = git(ctx, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).code === 0
     if (git(ctx, has ? ['worktree', 'add', ctx.tree, branch] : ['worktree', 'add', '-b', branch, ctx.tree, 'HEAD']).code !== 0) throw fail(`git worktree add ${branch} failed`)
+    const ran = setupRun(ctx.tree, { story: `${nn}.0`, port: () => portFor(ctx, held, `${nn}.0`), env: scriptEnv(ctx), quiet: true }) // F-M12: as a story's worktree
+    if (ran.code !== 0) throw (git(ctx, ['worktree', 'remove', '--force', ctx.tree]), fail(`commands.worktreeSetup failed in ${ctx.tree} (exit ${ran.code})`))
   } else branch = git(ctx, ['rev-parse', '--abbrev-ref', 'HEAD'], ctx.tree).text.trim()
   const driver = randomUUID()
   register(ctx, driver, driver)
@@ -417,7 +421,7 @@ async function start(ctx, o) {
   const claim = () => roles(['claim', 'worker', '--session', driver, '--epic', ctx.epic], { ...SESSIONS, cwd: () => ctx.tree, session: () => driver, out: () => {}, err: (t) => (why += t) })
   if (readMode(ctx.top).mode === 'pair' && claim() !== 0) throw fail(`the worker role cannot be claimed: ${safeText(why.trim())}`) // the driver is the worker
   save(ctx, { v: 1, epic: ctx.epic, approved: true, driver, branch, base: old?.base ?? git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim(), root, claude,
-    usd: old?.usd ?? 0, noPush: Boolean(o.noPush), stories: [], end: null, ...resumeOf({ o, ceiling, old, ruled, now: system.now() }), // M2, 115.3
+    usd: old?.usd ?? 0, noPush: Boolean(o.noPush), stories: [], end: null, ...(Array.isArray(held.ports) ? { ports: held.ports } : {}), ...resumeOf({ o, ceiling, old, ruled, now: system.now() }), // M2, 115.3
     steps: Object.fromEntries(Object.entries(old?.steps ?? {}).map(([id, s]) => [id, s.state === 'fail' ? { ...s, state: 'want', tries: 0 } : s])) }) // a resume tries again (L3)
   log(ctx, { type: 'start', driver })
   if (o.foreground || system.platform === 'darwin') {

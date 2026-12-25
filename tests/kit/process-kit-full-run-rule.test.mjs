@@ -279,14 +279,36 @@ describe('DW-2, DW-3: the owner ruling (H7)', () => {
     expect(ruled(old, 'the full run on this branch').refused).toMatch(/no owner message .*holds that quote|not within the 24 h/)
   })
 
-  it('a message with no "full run" words: refused; no epic named by the branch: refused, naming --epic', () => {
+  it('a message with no "full run" words: refused; F-H6: a branch of no epic takes the ruling route without the epic steps', () => {
     const lab = new Lab()
     lab.epicBranch()
-    lab.owner(Lab.said('go ahead and run everything on it', HOUR))
+    const session = lab.owner(Lab.said('go ahead and run everything on it', HOUR), Lab.said('the fix branch needs its full run once, go', HOUR / 2))
     expect(ruled(lab, 'go ahead and run everything').refused).toContain('does not hold the words "full run"')
-    lab.git('switch', '-q', '-c', 'scratch')
+    lab.git('switch', '-q', '-c', 'fix/a-bug')
     lab.commit(null, '')
-    expect(ruled(lab, 'go ahead and run everything').refused).toContain('a ruling is for an epic: pass --epic <folder>')
+    expect(ruled(lab, 'go ahead and run everything').refused).toContain('the quote does not hold the words "full run"')
+    expect(ruled(lab, 'the fix branch needs its full run once')).toMatchObject({ kind: 'ruled', epic: null, ruling: { session } })
+    expect(lab.plan().refused).toContain('--owner-ruling "<the words>"') // still no run without the owner's words (H6)
+  })
+
+  it('S-L2: "full run" elsewhere in the owner message, not in the quote: refused', () => {
+    const lab = new Lab()
+    lab.epicBranch()
+    lab.owner(Lab.said('skip the full run; go ahead and run the units on the epic', HOUR))
+    expect(ruled(lab, 'go ahead and run the units on the epic').refused).toContain('the quote does not hold the words "full run"')
+  })
+
+  it('F-L10: a message used by a re-review ruling is named as that, not "full run undefined"', () => {
+    const lab = new Lab()
+    lab.epicBranch()
+    lab.owner(Lab.said('re-review it once more, a full run after that', HOUR))
+    const found = ruled(lab, 'a full run after that')
+    expect(found.kind).toBe('ruled')
+    REC.appendReview({ v: 1, time: new Date().toISOString(), op: 'ruling', kind: 're-review', epic: EPIC, id: 'r000000000009',
+      session: found.ruling.session, offset: found.ruling.offset, hex: found.ruling.hex }, lab.system)
+    const refused = ruled(lab, 'a full run after that').refused
+    expect(refused).toContain('that owner message was used for the re-review of review r000000000009 already')
+    expect(refused).not.toContain('undefined')
   })
 
   it('B-3: the quote only in assistant or subagent text, or in another repo\'s session folder: refused', () => {
@@ -311,6 +333,44 @@ describe('DW-2, DW-3: the owner ruling (H7)', () => {
     expect(() => REC.recordRuling({ epic: EPIC, commit: lab.head, run, session, offset: plan.ruling.offset }, lab.system)).toThrow(/used for full run w0123456789ab-20261224T100000000-0123abcd already/)
     expect(ruled(lab, 'one full run on the epic branch').refused).toContain(`that owner message was used for full run ${run} already: each ruling is used once`)
     expect(REC.statusLines(REC.readLines(lab.system), Date.now())).toContain(`ruling: full run ${run} on ${lab.head.slice(0, 12)} (${EPIC}), ${REC.readLines(lab.system)[0].time}: owner message at ${plan.ruling.offset} of session ${session}`)
+  })
+
+  it('S-L3: the use-once check runs under the store\'s lock: two writers that both read before either wrote cannot both use one message', () => {
+    const lab = new Lab()
+    const session = '0b5e1d2c-1111-4222-8333-444455556666'
+    const time = new Date().toISOString()
+    const why = { v: 1, time, op: 'ruling', kind: 'builder-why', what: 'builder', session, offset: 7, hex: '0a1b2c3d' }
+    const run = { v: 1, time, op: 'ruling', epic: EPIC, commit: lab.main, run: 'w0123456789ab-20261224T100000000-0123abcd', session, offset: 7 }
+    const review = { v: 1, time, op: 'ruling', kind: 're-review', epic: EPIC, id: 'r000000000001', session, offset: 7, hex: '0a1b2c3d' }
+    REC.appendReview(why, lab.system) // the first writer
+    for (const second of [why, run, review, { ...why, offset: 8 }]) { // the second already read the store: only appendReview stands between
+      expect(() => REC.appendReview(second, lab.system)).toThrow(/that owner message was used for the builder run 'builder' already: each ruling is used once/)
+    }
+    expect(REC.readLines(lab.system)).toHaveLength(1)
+    REC.appendReview({ ...run, offset: 9 }, lab.system) // another message passes
+    expect(REC.readLines(lab.system)).toHaveLength(2)
+  })
+})
+
+describe('F-H6: the release close commit and documents after a passed release run take no ruling', () => {
+  it('a commit with only documents after a passed, clean release run: released; a code change, or a failed run: refused', () => {
+    const lab = new Lab()
+    const start = lab.main
+    const record = (what, clean = true) => RULE.runRecord(null, { release: { version: '1.0.0', commit: start }, run: 'w0123456789ab-20261224T100000000-0123abcd' },
+      { top: lab.top, result: what, same: clean, leaseId: null }, { ...lab.system, wall: () => Date.now() })
+    lab.git('switch', '-q', '-c', 'release-close')
+    lab.commit('docs/releases/1.0.0/notes.md', '# closed\n', 'the release close')
+    expect(lab.plan().refused).toMatch(/^full run rule: /)
+    expect(record('failed').hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(lab.plan().refused).toMatch(/^full run rule: /) // a failed run passes nothing
+    expect(record('passed', false).hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(lab.plan().refused).toMatch(/^full run rule: /) // nor a run on a tree that changed
+    expect(record('passed').hash).toMatch(/^[0-9a-f]{64}$/)
+    const head = lab.git('rev-parse', 'HEAD')
+    expect(lab.plan()).toEqual({ kind: 'released', epic: null,
+      line: `full run rule: ${head.slice(0, 12)} changes only documents after ${start.slice(0, 12)}, whose release run of 1.0.0 passed` })
+    lab.commit('app.js', 'code after the release\n')
+    expect(lab.plan().refused).toMatch(/is neither a default ref's tip nor a release start commit/)
   })
 })
 
@@ -376,7 +436,7 @@ describe('DW-5: the release-run record (H8, M13)', () => {
 describe('M8, lead ruling R22: the lease labels fit the broker\'s 64 characters', () => {
   const run = 'w0123456789ab-20261224T100000000-0123abcd'
   const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/ // broker.mjs's
-  it('release `<run> rel <v> rv <8 hex>`, ruled `<run> rv <8 hex> ruling <8 hex>` (the run id cut to fit), and 1.9.7\'s', () => {
+  it('release `<run> rel <v> rv <8 hex>`, ruled `<run> rv <8 hex> ruling <8 hex>` (the run id cut to fit), and 1.9.7\'s', async () => {
     const ruling = { kind: 'ruled', ruling: { hex: '0a1b2c3d' } }
     const labels = [
       [RULE.labelOf({ kind: 'release', version: '1.0.0' }, { review: 'r0a1b2c3d4e5f' }, run), `${run} rel 1.0.0 rv 0a1b2c3d`],
@@ -384,11 +444,16 @@ describe('M8, lead ruling R22: the lease labels fit the broker\'s 64 characters'
       [RULE.labelOf(ruling, { review: 'no-review' }, run), `${run.slice(0, 38)} no-review ruling 0a1b2c3d`],
       [RULE.labelOf(ruling, { review: null }, run), `${run} ruling 0a1b2c3d`],
       [RULE.labelOf({ kind: 'release', version: '10.20.30-rc.1' }, { review: 'r0a1b2c3d4e5f' }, run), `${run.slice(0, 34)} rel 10.20.30-rc.1 rv 0a1b2c3d`],
-      [RULE.labelOf({ kind: 'release', version: `1.0.0-${'a'.repeat(40)}` }, { review: 'r0a1b2c3d4e5f' }, run), `w rel 1.0.0-${'a'.repeat(40)} rv 0a1b2c3d`.slice(0, 64)],
+      // F-L3: a long version never cuts the run id past its time: ` rv` goes first, then the version is cut from its end
+      [RULE.labelOf({ kind: 'release', version: `1.0.0-${'a'.repeat(40)}` }, { review: 'r0a1b2c3d4e5f' }, run), `${run.slice(0, 32)} rel 1.0.0-${'a'.repeat(21)}`],
+      [RULE.labelOf({ kind: 'release', version: '1.0.0-rc.1234567' }, { review: 'r0a1b2c3d4e5f' }, run), `${run} rel 1.0.0-rc.1234567`],
+      [RULE.labelOf({ kind: 'release', version: `1.0.0-${'a'.repeat(20)}.b` }, { review: 'r0a1b2c3d4e5f' }, run), `${run.slice(0, 33)} rel 1.0.0-${'a'.repeat(20)}`],
     ]
+    const FULL_ONLY = await import(join(CORE, 'broker-full-only.mjs'))
     for (const [got, want] of labels) {
       expect(got).toBe(want)
-      expect(got).toMatch(WHAT)
+      expect(got).toMatch(WHAT) // F-L1: no parenthesis, so a 1.9.7 broker counts the lease
+      expect(run.startsWith(FULL_ONLY.runOfLabel(got) ?? '-'), got).toBe(true) // the reader still finds the run
     }
     expect(RULE.labelOf({ kind: 'old' }, { label: `${run} review r000000000001` }, run)).toBe(`${run} review r000000000001`)
     expect(RULE.labelOf(ruling, { review: null }, undefined)).toBeUndefined()

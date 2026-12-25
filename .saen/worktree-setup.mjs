@@ -12,7 +12,7 @@
 // disagree are settings in error, exit 3), never HEAD's or the work tree's: a branch cannot change what sets up its
 // worktree. {story} and {port} are filled from the options; a text that holds one whose option is missing is refused
 // (exit 2), nothing run. It runs as `/bin/bash -c <text>`, no input, in the top folder, in a process group of its own,
-// with scriptEnv's environment without GIT_* (no token variables), for at most 30 minutes; past that the group is stopped (SIGKILL). It starts no broker
+// with scriptEnv's environment without GIT_* (no secret names, isSecretName), for at most 30 minutes; past that the group is stopped (SIGKILL). It starts no broker
 // lease. Exit: the setup's own (a stop past the limit: 124); 0 with one line when no default ref sets the command.
 //
 // THE RECORD, written after the run in the worktree's own git folder (`git rev-parse --git-path saen-setup.json`, mode
@@ -33,7 +33,7 @@
 // and the state never or stale. owed.mjs nodeCheck (batch-check.mjs, full-check.mjs, full-check-plan.mjs) and
 // broker-builder.mjs call it.
 //
-// Exports: SYSTEM, SETUP_LINE, MANIFESTS, KIT_TEMP, scriptEnv, setupText, manifestsHash, setupState, setupRefusal, setupRun, main.
+// Exports: SYSTEM, SETUP_LINE, MANIFESTS, KIT_TEMP, isSecretName, scriptEnv, setupText, manifestsHash, setupState, setupRefusal, setupRun, main.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
@@ -64,11 +64,15 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const safe = (text) => String(text).replace(HIDDEN, '?').slice(0, 300)
 
-/** The caller's environment without the session and guard variables and (unless `tokens`) the token variables, with
- * SAEN_STATE_DIR: what drive.mjs gives its steps (drive-steps.mjs scriptEnvOf). The setup gets it without GIT_* too. */
+/** A name that holds a secret by its shape (S-L7): *_TOKEN, *_KEY, *_SECRET, *PASSWORD (any case), ANTHROPIC_* and AWS_*.
+ * The kit has no allow-list setting: a step that needs one reads it from its own file, not the kit's environment. */
+export const isSecretName = (name) => /(?:_TOKEN|_KEY|_SECRET|PASSWORD)$/i.test(name) || /^(?:ANTHROPIC|AWS)_/i.test(name)
+/** The caller's environment without the session and guard variables and (unless `tokens`) the secret names
+ * (isSecretName), with SAEN_STATE_DIR: what drive.mjs gives its steps (drive-steps.mjs scriptEnvOf). The setup gets it
+ * without GIT_* too. */
 export const scriptEnv = (env, stateDir, tokens = false) => ({
   ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
-    (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))),
+    (tokens || !isSecretName(n)))),
   ...(stateDir ? { SAEN_STATE_DIR: stateDir } : {}),
 })
 const gitless = (env) => Object.fromEntries(Object.entries(env).filter(([n]) => !n.startsWith('GIT_')))

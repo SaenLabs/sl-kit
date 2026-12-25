@@ -547,6 +547,18 @@ describe('119.11: the --why reason is a logged speed bump, never an owner ruling
     expect(unloaded.l.err).toContain('full-run-rule.mjs cannot be loaded to find one')
     expect(unloaded.l.homes).toEqual([])
   })
+  it('F-L9: the word owner alone is a plain reason; the owner as the speaker is not; the release report counts with the same pattern', async () => {
+    for (const why of ['the owner dashboard test', 'tests of the owners table only']) {
+      const r = await ran(['npm', 'test'], { before: ['--why', why], quotes: true })
+      expect(r.code, r.l.err).toBe(0)
+      expect(whyLines(r.l)).toEqual([expect.objectContaining({ class: 'builder', why })])
+    }
+    const B = await load('broker-builder.mjs')
+    const E = await load('release-end-list.mjs')
+    expect(E.OWNER.source).toBe(B.OWNER.source)
+    expect(['owner said so', 'per the owner 2026-12-20', "R3 as the owner's ruling", 'the owner asked for it', 'approved by the owner'].every((one) => B.OWNER.test(one))).toBe(true)
+    expect(['the owner dashboard test', 'owner field of the form', 'an owners table'].some((one) => B.OWNER.test(one))).toBe(false)
+  })
   it('M6: an R<n> on the integration branch\'s BATCHES.md at the Ready commit is logged as a ruling', async () => {
     const r = await ran(['npm', 'test'], { dir: epicRepo(), before: ['--why', 'R3 the whole suite, once'] })
     expect(r.code).toBe(0)

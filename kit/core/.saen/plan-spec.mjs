@@ -27,7 +27,12 @@
 //   - RISKY: a story is risky when its Risk line says risky, or a Files path fits a riskyPaths pattern of the default
 //     refs (opt-in.mjs readDefaultRiskyPaths); one risky by its Files whose Risk line says none is a problem naming the
 //     pattern. A risky story has `## Break-it list` with at least 3 items, each `- [ ] **B-<n>** ...`, and names there
-//     each finding id that a done design attack of the epic recorded against it (`<story id>-<H|M|L><n>`, H10).
+//     each finding id that a done design attack of the epic recorded against it (`<story id>-<H|M|L><n>`, H10),
+//     counting only the attacks that cover the plan at `commit` (plan-gate.mjs THE ATTACK RULE: the attack's
+//     commit's planHash, or its one `fixed` commit's, is the planHash at `commit`; PR fix F-M6); when none covers
+//     it, the newest done attack's (its findings are being written in; the Ready gate refuses that plan anyway).
+//
+// planHash(top, epic, commit): plan-gate.mjs's (documented and exported there), kept here so the check reads it too.
 //
 // storyReadyLines(top, storyPath, text) -> [line]: story-ready.mjs's call (DW-7). Under rules198 of the story's epic
 //   (its folder is the story file's grandparent): specLines at HEAD for the story, a story added after Ready too, and
@@ -35,9 +40,10 @@
 //   indented `- →` line under it (text: the story as story-ready.mjs judges it). Under the 1.9.7 rules: none. Never
 //   throws: a failure is one line, so READY refuses.
 //
-// Exports: VAGUE, FIXED, STORY_FILE, MAX_STORY, epicFiles, sectionsOf, itemsOf, dropEvidence, specLines,
+// Exports: VAGUE, FIXED, STORY_FILE, MAX_STORY, epicFiles, sectionsOf, itemsOf, dropEvidence, planHash, specLines,
 // storyReadyLines.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { basename, dirname } from 'node:path'
 import { gitEnv, isCommitName, matchesPath, readDefaultRiskyPaths, SAFE_GIT } from './opt-in.mjs'
 import { readLines, reviewsOf, SYSTEM as REVIEW_SYSTEM } from './review-store.mjs'
@@ -212,12 +218,57 @@ const pathProblem = (path) => (/[*?\s]|\.\.\./.test(path) ? 'a pattern or a fold
 
 // ── the check ────────────────────────────────────────────────────────────────
 
-/** The findings a done design attack of `epic` recorded against each story: Map story id -> [finding ids]. */
-function attackFindings(top, epic, system) {
+// ── the plan hash (plan-gate.mjs planHash, kept here so the check can read it too: PR fix F-M6) ─────────────────
+
+/** A part as hashed: no tick marks (with `ticks`), no evidence, no blank lines, no trailing spaces. */
+const part = (lines, ticks) => dropEvidence(lines).map((line) => line.replace(/\s+$/, ''))
+  .filter((line) => line !== '').map((line) => (ticks ? line.replace(/^- \[[xX]\]/, '- [ ]') : line)).join('\n')
+
+/** The plan hash of the epic at `commit` (plan-gate.mjs planHash, documented there). */
+export function planHash(top, epic, commit) {
+  const files = epicFiles(top, epic, commit)
+  const hash = createHash('sha256')
+  const add = (name, text) => hash.update(`${name}\0${text ?? '\u0001missing'}\0`)
+  for (const story of files.stories) {
+    add('story', `${story.id} ${story.name}`)
+    if (story.text === null) {
+      add('unreadable', story.problem)
+      continue
+    }
+    const sections = sectionsOf(story.text)
+    const body = (name, ticks) => (sections.get(name) ?? []).map((lines) => part(lines, ticks)).join('\n\0\n')
+    add('Goal', body('Goal'))
+    add('Tasks', body('Tasks'))
+    add('Done When', body('Done When', true))
+    add('Files', body('Files'))
+    for (const field of ['Risk', 'Model']) add(field, fieldOf(story.text, field))
+    add('Break-it list', body('Break-it list', true))
+  }
+  add('BATCHES.md', files.batches === null ? null : files.batches.replace(/\r\n/g, '\n'))
+  return hash.digest('hex')
+}
+
+/** The findings each done design attack of `epic` that covers the plan at `commit` (its commit's plan hash, or its one
+ * `fixed` commit's, is the plan hash at `commit`; PR fix F-M6) recorded against each story, or, when none covers it
+ * (the plan being edited to name the findings, before `fixed`), the newest done attack's: Map story id -> [ids]. */
+function attackFindings(top, epic, system, commit) {
   const own = { ...REVIEW_SYSTEM, ...(system ?? {}), cwd: () => top }
   const out = new Map()
-  for (const one of reviewsOf(readLines(own), own.wall())) {
-    if (one.kind !== 'design-attack' || one.epic !== epic || one.state !== 'done') continue
+  const hashes = new Map()
+  const hashAt = (one) => {
+    if (!hashes.has(one)) {
+      try {
+        hashes.set(one, planHash(top, epic, one))
+      } catch {
+        hashes.set(one, null) // a commit with no such epic folder covers no plan
+      }
+    }
+    return hashes.get(one)
+  }
+  const done = reviewsOf(readLines(own), own.wall()).filter((one) => one.kind === 'design-attack' && one.epic === epic && one.state === 'done')
+  const want = done.length === 0 ? null : planHash(top, epic, commit)
+  const covering = done.filter((one) => hashAt(one.commit) === want || (one.fixes.length > 0 && hashAt(one.fixes[0]) === want))
+  for (const one of covering.length > 0 ? covering : done.slice(-1)) { // none covers yet (the findings being written in): the newest
     for (const id of one.done.findings) {
       const m = /^(\d{1,4}\.\d{1,3}[a-z]?)-[HML]\d+$/.exec(id)
       if (m) out.set(m[1], [...new Set([...(out.get(m[1]) ?? []), id])])
@@ -331,7 +382,7 @@ export function specLines(top, epic, commit, only, system) {
   const risky = read.riskyPaths ?? {}
   let findings = new Map()
   try {
-    findings = attackFindings(top, epic, system)
+    findings = attackFindings(top, epic, system, files.commit)
   } catch (error) {
     lines.push(`spec: the review store cannot be read: ${show(error?.message ?? error)}`)
   }

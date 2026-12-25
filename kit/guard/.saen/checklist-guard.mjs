@@ -35,9 +35,18 @@
 // write target or git checkout or restore operand on it, and, when the text names `approvals-carried`, a target that
 // cannot be known, `ln`, or inline code with a write call. `node .saen/approvals-carry.mjs write --epic <folder>` passes
 // because its text names no carried path: the script writes the file itself. A folder above it removed is not refused
-// (that removes approvals, it adds none).
+// (that removes approvals, it adds none). Any Bash text that holds both `approvals-carry` and `accept` (quotes and
+// backslashes taken out, any case) is refused with key `carried` and ACCEPT_LINE (PR fix S-H1): accept is the owner's,
+// typed in a terminal outside Claude, and `script -qec '... accept ...' <<< yes` would type it for them.
 //
-// Shared with scripted-writes.mjs: commandsOf, inlineCodes, gitPaths, realTarget, resolvePath, runsScript, WRITE_CALL.
+// THE OWN COMMAND AND GIT (PR fix F-M8), for both rules: a text whose every simple command is the rule's own command
+// (`node <...>/.saen/release-checks.mjs ...`; `node <...>/.saen/approvals-carry.mjs write ...`), a `git add` of paths
+// in the rule's own paths only, or a `git commit`, none with a redirect or an unknown part, passes (after the accept
+// refusal). `git restore --staged <path>` with no `--worktree` and no `--source` changes only the index and is not a
+// restore operand (PR fix F-L6).
+//
+// Shared with scripted-writes.mjs: commandsOf, inlineCodes, gitPaths, realTarget, resolvePath, runsScript, WRITE_CALL
+// (gitPaths itself is unchanged: the F-L6 exemption is this guard's).
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -53,10 +62,12 @@ const fold = (text) => (caseless() ? text.toLowerCase() : text)
 const IN_ROOT = /(?:^|\/)docs\/releases\/checks(?:\/|$)/
 const IN_CARRIED = /(?:^|\/)docs\/epics\/[^/]+\/_evidence\/approvals-carried\.jsonl$/
 export const CARRIED_LINE = 'the carried approvals file (docs/epics/<folder>/_evidence/approvals-carried.jsonl) is written only by its command: node .saen/approvals-carry.mjs write --epic <folder>. No override passes this refusal.'
-/** What each write rule guards: its key, its line, its paths and the words that make a text name it. */
+export const ACCEPT_LINE = 'approvals-carry.mjs accept is for the owner, typed in a terminal outside Claude; a Claude command that holds approvals-carry and accept is refused. No override passes this refusal.'
+/** What each write rule guards: its key, its line, its paths, the words that make a text name it, and its own command
+ * (the script, and the verbs that write, for THE OWN COMMAND AND GIT). */
 const GUARDED = Object.freeze({
-  checklist: { key: 'checklist', text: LINE, root: IN_ROOT, named: (t) => t.includes('releases') && t.includes('checks') },
-  carried: { key: 'carried', text: CARRIED_LINE, root: IN_CARRIED, named: (t) => t.includes('approvals-carried') },
+  checklist: { key: 'checklist', text: LINE, root: IN_ROOT, named: (t) => t.includes('releases') && t.includes('checks'), script: /(?:^|\/)\.saen\/release-checks\.mjs$/, verbs: null },
+  carried: { key: 'carried', text: CARRIED_LINE, root: IN_CARRIED, named: (t) => t.includes('approvals-carried'), script: /(?:^|\/)\.saen\/approvals-carry\.mjs$/, verbs: ['write'] },
 })
 /** True when an absolute path, as written, is in a checklist folder (or the rule's own paths). */
 const inRoot = (path, root = IN_ROOT) => root.test(fold(path))
@@ -196,6 +207,38 @@ const BELOW = [['', ROOT], ['/docs', 'releases/checks'], ['/docs/releases', 'che
 const above = (path) => BELOW.some(([end, rest]) => fold(path).endsWith(end) && existsSync(join(path, rest)))
 const unknownIn = (P, path) => path.includes(P.VAR) || path.includes(P.OUT)
 
+/** The git subcommand of a git command and the words after it: { sub, rest }, or null for another program. */
+function gitSub({ program, args }) {
+  if (program !== 'git') return null
+  let j = 0
+  for (; j < args.length && args[j].value.startsWith('-'); j++) if (/^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(args[j].value)) j++
+  return { sub: args[j]?.value, rest: args.slice(j + 1).map((w) => w.value) }
+}
+/** True for `git restore --staged <paths>` that leaves the work tree as it is: no --worktree, no --source (F-L6). */
+function unstages(cmd) {
+  const git = gitSub(cmd)
+  if (git?.sub !== 'restore') return false
+  const end = git.rest.indexOf('--')
+  const flags = (end === -1 ? git.rest : git.rest.slice(0, end)).filter((v) => v.startsWith('-'))
+  return flags.some((v) => v === '--staged' || /^-[A-Za-z]*S[A-Za-z]*$/.test(v)) && !flags.some((v) => /^--(worktree|source)/.test(v) || /^-[A-Za-z]*[Ws]/.test(v))
+}
+/**
+ * THE OWN COMMAND AND GIT (F-M8): true when every simple command, none with a redirect or a part the reader cannot
+ * know, is the rule's own command (`node <...>/.saen/<script> <verb> ...`, a writing verb where the rule names them), a
+ * `git add` whose every operand (at least one, no option but `--`) is in the rule's paths, or a `git commit`; and the
+ * own command is there at least once.
+ */
+function ownWithGit(cmds, rule, cwd) {
+  const own = (c) => c.program === 'node' && rule.script.test(c.args[0]?.value ?? '') && (rule.verbs === null || rule.verbs.includes(c.args[1]?.value))
+  const added = (c) => {
+    const git = gitSub(c)
+    if (git?.sub !== 'add') return false
+    const operands = git.rest.filter((v) => v !== '--')
+    return operands.length > 0 && operands.every((v) => !v.startsWith('-') && inRoot(resolvePath(cwd, v), rule.root))
+  }
+  return cmds.some(own) && cmds.every((c) => !c.unknown && c.redirects.length === 0 && (own(c) || added(c) || gitSub(c)?.sub === 'commit'))
+}
+
 /** The checklist guard (see the top of this file); `rule` GUARDED.carried judges the carried approvals file. */
 export function checklistWrite({ command, input, cwd, logs, parser }, rule = GUARDED.checklist) {
   const refusal = () => ({ key: rule.key, text: rule.text })
@@ -207,6 +250,7 @@ export function checklistWrite({ command, input, cwd, logs, parser }, rule = GUA
   }
   if (typeof command !== 'string') return null
   const t = plainOf(command)
+  if (!checklist && t.includes('approvals-carry') && t.includes('accept')) return { key: rule.key, text: ACCEPT_LINE } // S-H1: accept is the owner's
   const named = rule.named(t)
   let cmds = null
   try {
@@ -215,12 +259,13 @@ export function checklistWrite({ command, input, cwd, logs, parser }, rule = GUA
     return named ? refusal() : null // a text the reader cannot read: doubt refuses when it names the folder
   }
   if (checklist && cmds.length > 0 && cmds.every((c) => c.program === 'node' && RELEASE_CHECKS.test(c.args[0]?.value ?? '') && c.redirects.length === 0 && !c.unknown)) return null
+  if (ownWithGit(cmds, rule, cwd)) return null
   if (!logs) return named ? refusal() : null
   const targets = attempt(() => logs.writeTargets(command, cwd)) ?? ['unknown']
   if (targets.some((one) => one !== 'unknown' && lands(one, rule.root))) return refusal()
   const removed = cmds.filter((c) => REMOVERS.has(c.program)).flatMap((c) => c.args.filter((w) => !w.value.startsWith('-')).map((w) => resolvePath(cwd, w.value)))
   if (checklist && removed.some((path) => above(realTarget(path) ?? path))) return refusal()
-  const restored = gitPaths(cmds, cwd)
+  const restored = gitPaths(cmds.filter((c) => !unstages(c)), cwd)
   if (restored.some((path) => !unknownIn(parser, path) && lands(path, rule.root))) return refusal()
   if (!named) return null
   if (targets.includes('unknown') || cmds.some((c) => c.unknown || c.program === 'ln') || restored.some((path) => unknownIn(parser, path))) return refusal()

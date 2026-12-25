@@ -17,7 +17,8 @@
 // THE PUSHES (pushesOf): each `git push <remote> <refspec>...` of the text, in every text a shell runs too, as
 // command-guard.mjs's own push check reads it (that check has already refused a force push, one to main or master, a
 // word that is not literal and an unknown option): the folder is the hook's, then a literal `cd`, then `git -C <dir>`; a
-// refspec is `<dst>` or `<src>:<dst>` (`refs/heads/` taken off dst; an empty src, a delete, is not read). A push whose
+// refspec is `<dst>` or `<src>:<dst>` (`refs/heads/` or `heads/` taken off dst, as git reads both; an empty src, a
+// delete, is not read). A push whose
 // folder cannot be read (a cd of a variable, a cd that may not run) is refused, as is a text with `push` that the reader
 // cannot read: doubt refuses.
 //
@@ -34,8 +35,9 @@
 //
 // THE RE-REVIEW RULE (kit 1.9.8, story 119.20, A2-M18; key `wip-push`, owner-only as above): a push whose dst is the
 // integration branch of an epic folder under docs/epics/ at the pushed commit (integrationBranch's {NN} and {slug}
-// filled) is refused while rereview-gate.mjs rereviewLines(top, epic, pushed commit) prints a refusing line (it holds
-// rules198 itself: an epic under the 1.9.7 rules gets none), each line printed. rereview-gate.mjs is loaded beside this
+// filled) is refused while rereview-gate.mjs rereviewLines(top, epic, pushed commit, system, { push: true }) prints a
+// refusing line (it holds rules198 itself: an epic under the 1.9.7 rules gets none; with no final review yet a push gets
+// none, as there is no fix pass to re-review: NO_FINAL is the PR gate's), each line printed. rereview-gate.mjs is loaded beside this
 // file (both layers install into .saen/) through helper.kitModule; missing while the kit lock lists it (helper.kitListed,
 // as command-guard.mjs treats check-gate.mjs), or failing to load: refused.
 import { spawnSync } from 'node:child_process'
@@ -100,7 +102,7 @@ export function pushesOf(parser, command, cwd) {
       const parts = ref.split(':')
       const src = parts[0]
       if (src === '') continue
-      pushes.push({ dir: resolve(cwd, dir), remote, src, dst: parts.at(-1).replace(/^refs\/heads\//, ''), override })
+      pushes.push({ dir: resolve(cwd, dir), remote, src, dst: parts.at(-1).replace(/^(?:refs\/)?heads\//, ''), override })
     }
   }
   return pushes
@@ -183,7 +185,7 @@ async function rereviewJudge(push, ctx) {
   }
   if (!gate) return safely(() => ctx.helper?.kitListed?.(ctx.top, ['.saen/rereview-gate.mjs']), true) !== false
     ? 'rereview-gate.mjs is missing while the kit lock lists it, so the re-review of the fix pass cannot be judged and this push is refused.' : null
-  const lines = safely(() => gate.rereviewLines(ctx.top, epic, src.out.trim()).filter(gate.refuses), ['re-review: the fix pass cannot be judged'])
+  const lines = safely(() => gate.rereviewLines(ctx.top, epic, src.out.trim(), undefined, { push: true }).filter(gate.refuses), ['re-review: the fix pass cannot be judged'])
   return lines.length > 0 ? `${lines.join('\n')}\n(a push of the integration branch of ${epic} waits for this, as the epic PR does.)` : null
 }
 

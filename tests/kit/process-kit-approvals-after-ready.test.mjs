@@ -204,6 +204,14 @@ describe('DW-2, B-8: the normalisation', () => {
     l.later({ [STORY('12.1')]: storyText({ done, brk, tail: report }) }, 5)
     expect(l.verdict()).toMatchObject(OK)
   })
+  it('F-H2: an evidence block of two lines, the second indented deeper, is not compared', () => {
+    const l = lab()
+    const done = [DONE[0].replace('- [ ]', '- [x]'), '      - → tests/a.test.mjs "one thing works" passes', '        and the log line shows it (run 3)',
+      DONE[1].replace('- [ ]', '- [x]'), '  - → tests/b.test.mjs passes', '', '      the second line after a blank one']
+    const brk = [BREAK[0].replace('- [ ]', '- [x]'), '  - → refused, as the test shows', '    with the refusal text', BREAK[1]]
+    l.later({ [STORY('12.1')]: storyText({ done, brk }) }, 5)
+    expect(l.verdict()).toMatchObject(OK)
+  })
   it('B-8: a tick with an evidence line that also rewrites the Done When text beside it is refused', () => {
     const l = lab()
     const done = [DONE[0].replace('- [ ] **DW-1** one thing works', '- [x] **DW-1** one thing mostly works'), '      - → tests/a.test.mjs passes', DONE[1]]

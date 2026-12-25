@@ -17,7 +17,8 @@
 // no done line holds: the id is stored (`agent`) and used once. `fixed --commit` binds at most one commit, and only
 // when its findings are not none, so a review with no findings exempts no range.
 //
-// THE TIERS (A2-M15). Under rules-198.mjs rules198, `done` of a fix-review, final or security review, with the guard
+// THE TIERS (A2-M15). Under rules-198.mjs rules198, `done` of a fix-review, final, security review or design attack
+// (PR fix S-L5 / F-L11: its `models` are judged too, fable; it takes no owner ruling, so it runs again), with the guard
 // layer on, refuses when a hook line of its stage since start has no `models` (a 1.9.7 hook's line), has `modelsMore:
 // true`, or holds in `models` a model below the kind's tier (model-check.mjs STAGE_TABLE: fix-review and
 // security-review fable; final-review opus or fable), naming the model: a review that ran partly below its tier does
@@ -40,7 +41,7 @@ import { safeText } from './run-ledger.mjs'
 
 export const FIX_FINDING = /^F-[HML]\d{1,4}$/
 export const RULING_KINDS = Object.freeze(['re-review', 'accept-review'])
-const STAGE = { 'fix-review': 'fix-review', final: 'final-review', security: 'security-review' }
+const STAGE = { 'fix-review': 'fix-review', final: 'final-review', security: 'security-review', 'design-attack': 'design-attack' } // design-attack: S-L5 / F-L11
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const ID = /^r[0-9a-f]{12}$/
 const EPIC = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -140,6 +141,7 @@ export async function tierCheck({ review, runs, top, system, kit, quote }) {
   const strict = typeof review.epic === 'string' && rules198(top, review.epic, review.commit)
   const off = strict ? runs.map((run) => tierWhy(run, stage, tiers)).find((one) => one !== null) : undefined
   if (off !== undefined && off !== null) {
+    if (review.kind === 'design-attack') kit.refuse(`${off}: a design attack that ran partly below its tier does not count; run the attack again on a Fable-tier model, then done`)
     if (quote === undefined) {
       kit.refuse(`${off}: a review that ran partly below its tier does not count. The way out is an owner ruling holding "accept review" and ${review.id}: ` +
         `node .saen/review-record.mjs done --id ${review.id} --findings <ids|none> --owner-ruling "<the words>"`)

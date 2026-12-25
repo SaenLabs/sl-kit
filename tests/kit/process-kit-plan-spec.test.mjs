@@ -247,6 +247,16 @@ describe('DW-2: finding ids recorded against a story', () => {
     expect(lab.lines()).toEqual([])
     expect(lab.lines('7.2')).toEqual([])
   })
+  it('F-M6: only an attack that covers the plan judged counts: an older attack of another plan asks for nothing', async () => {
+    const lab = new Lab({ 'STORY-7.1-a.md': story('7.1', { head: riskyHead('7.1'), breaks: BREAKS }) })
+    await lab.attack('7.1-H1') // on the first plan
+    const first = lab.head
+    expect(lab.lines()).toEqual(["spec: STORY-7.1 Break-it list: the design attack's finding 7.1-H1 is not named"])
+    lab.head = lab.commit({ [`docs/epics/${EPIC}/BATCHES.md`]: '# batches\n\nA new plan line.\n' }) // a new plan
+    await lab.attack('none') // the attack of the new plan
+    expect(lab.lines()).toEqual([])
+    expect(lab.lines(undefined, first)).toEqual(["spec: STORY-7.1 Break-it list: the design attack's finding 7.1-H1 is not named"])
+  })
 })
 
 describe('specLines: the commit judged and one story', () => {

@@ -65,10 +65,23 @@ export function worktreeOf(path) {
   }
 }
 
-/** Each word of a text that may be a path, absolute from cwd (no variable, glob or brace in it). */
-function wordsOf(text, cwd) {
+/** The script files the text's interpreters run (`node .saen/broker.mjs run ...`: .saen/broker.mjs), as a count of
+ * each: run, not written. */
+function scriptsOf(cmds) {
+  const count = new Map()
+  for (const c of (cmds ?? []).filter((one) => runsScript([one]))) {
+    const script = c.args.find((w) => !w.value.startsWith('-'))?.value
+    if (script) count.set(script, (count.get(script) ?? 0) + 1)
+  }
+  return count
+}
+
+/** Each word of a text that may be a path, absolute from cwd (no variable, glob or brace in it), but each time a word
+ * is a script file an interpreter of the text runs (`skip`, F-M5): the same word once more still counts. */
+function wordsOf(text, cwd, skip = new Map()) {
   const home = process.env.HOME ?? '/'
-  return text.split(/[\s'"`;|&<>()=,]+/).filter((w) => w !== '' && !/[$*?{}\\\x01\x02]/.test(w) && w.length <= PATH_MAX)
+  const run = (w) => (skip.get(w) > 0 ? (skip.set(w, skip.get(w) - 1), true) : false)
+  return text.split(/[\s'"`;|&<>()=,]+/).filter((w) => w !== '' && !run(w) && !/[$*?{}\\\x01\x02]/.test(w) && w.length <= PATH_MAX)
     .slice(0, MAX_WORDS).map((w) => resolvePath(cwd, w.replace(/^~(?=\/|$)/, home)))
 }
 
@@ -92,7 +105,7 @@ export function scriptedWrite({ command, cwd, logs, parser }) {
     for (const code of inlineCodes(cmds)) if (WRITE_CALL.test(code)) paths.push(...wordsOf(code, cwd))
   }
   const vague = targets.includes('unknown') && (cmds === null || !runsScript(cmds) || cmds.some((c) => c.unknown) || /[$`]|\b(xargs|cd|pushd|popd)\b/.test(command))
-  if (vague) paths.push(...wordsOf(command, cwd))
+  if (vague) paths.push(...wordsOf(command, cwd, scriptsOf(cmds)))
   const cache = new Map()
   for (const path of new Set(paths)) {
     const real = realTarget(path)

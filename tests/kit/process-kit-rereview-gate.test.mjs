@@ -251,8 +251,48 @@ describe('DW-7: prRules198 adds the refusing lines, so check-gate.mjs pr and rel
     lab.add('src/api/form.mjs', lines(1))
     expect(RULES.prRules198(lab.top, EPIC, null, lab.head(), lab.system).filter((l) => l.startsWith('re-review') || l.startsWith('fix-review'))).toEqual([])
   })
-  it('the part is one entry of PARTS, and check-gate.mjs is not changed (A2-M1)', () => {
-    expect(RULES.PARTS).toHaveLength(4)
+  it('the part is one entry of PARTS, and check-gate.mjs is not changed (A2-M1); F-M2 adds the final review part after it', () => {
+    expect(RULES.PARTS).toHaveLength(5)
     expect(String(RULES.PARTS[3])).toContain('rereviewLines')
+    expect(String(RULES.PARTS[4])).toContain('reviewLines')
+  })
+})
+
+describe('PR fix pass group B: S-M3, S-M4, F-M3', () => {
+  it('S-M4: a line a merge commit adds itself (beyond its parents) counts; a clean merge of the default branch still brings nothing', async () => {
+    const lab = new Lab()
+    const from = lab.head()
+    await lab.review()
+    lab.git('checkout', '-q', '-b', 'side')
+    lab.add('src/app.mjs', 'side')
+    lab.git('checkout', '-q', BRANCH)
+    lab.git('merge', '-q', '--no-ff', '--no-commit', 'side')
+    lab.write('src/api/form.mjs', `export const one = 1\n${lines(2, 'merged')}\n`)
+    lab.git('add', '-A')
+    lab.git('commit', '-q', '-m', 'merge side, with two lines of its own')
+    expect(lab.rereview()).toEqual([refusal(2, 'src/api/form.mjs', from, lab.head())])
+  })
+  it('S-M3: with the guard listed in the default refs\' kit lock, a self-attested final review does not count', async () => {
+    const lab = new Lab()
+    await lab.review() // self-attested: no guard layer yet
+    lab.add('src/api/form.mjs', lines(1))
+    expect(GATE.refuses(lab.rereview()[0])).toBe(true) // the self-attested review counts: the re-review line
+    expect(lab.rereview()[0]).not.toBe(GATE.NO_FINAL)
+    lab.git('checkout', '-q', 'main')
+    lab.commit('.saen/process-kit.lock.json', `${JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.8', layers: ['core', 'guard'], files: {} })}\n`, 'the guard')
+    lab.git('checkout', '-q', BRANCH)
+    expect(lab.rereview()).toEqual([GATE.NO_FINAL])
+    let err = ''
+    const started = await lab.rec('start', '--epic', EPIC, '--commit', lab.head(), '--kind', 'final')
+    expect(await REC.main(['done', '--id', started.out.at(-1), '--findings', 'none'], { ...lab.system, err: (t) => (err += t) })).toBe(1)
+    expect(err).toContain('the guard layer is on, and the token log has no run of stage final-review') // S-M3: every kind, not only a design attack
+  })
+  it('F-M3: no final review yet: a push gets no line; the PR gate refuses only when the epic adds untrusted lines', async () => {
+    const lab = new Lab()
+    lab.add('src/app.mjs', lines(2))
+    expect(lab.rereview()).toEqual([]) // no untrusted line: nothing to re-review, even with no final review
+    lab.add('src/api/form.mjs', lines(1))
+    expect(lab.rereview()).toEqual([GATE.NO_FINAL])
+    expect(GATE.rereviewLines(lab.top, EPIC, lab.head(), lab.system, { push: true })).toEqual([])
   })
 })

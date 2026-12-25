@@ -9,20 +9,26 @@
 // through a shell. It only reads. Importing it runs nothing; it has no command line. No function here throws.
 //
 // untrustedLines(top, epic, from, head, system) -> [{ path, count }] or { off: true } or { error } (A2-M16): the added
-//   lines that are not blank of the commits in from..head that no default ref holds (`git log --format= --no-merges
+//   lines that are not blank of the commits in from..head that no default ref holds (`git log --format= --remerge-diff
 //   --no-renames --unified=0 -p <from>..<head> --not <each default ref>`, so a merge of the default branch brings
-//   nothing), in files that are code (not a test file by check-records.mjs isTestFile with the default refs'
+//   nothing, while a line a merge commit adds itself, a conflict's resolution or more, counts: --remerge-diff shows a
+//   merge against git's own re-merge of its parents; it needs git 2.36 or later, and older git is an error naming its
+//   version), in files that are code (not a test file by check-records.mjs isTestFile with the default refs'
 //   checks.testFiles, not Markdown) and whose path fits a pattern of the default refs' riskyPaths["untrusted input"]
 //   (opt-in.mjs readDefaultRiskyPaths), or is a `## Files` path (a backticked path of an item) of a story of the epic,
 //   as committed at head, whose `**Risk**:` line holds the words `untrusted input` (case ignored). With no such pattern
 //   and no such story: { off: true }. Detection is by path only.
 //
-// rereviewLines(top, epic, head, system) -> [line], only for an epic under rules-198.mjs rules198 (else []):
+// rereviewLines(top, epic, head, system, { push }) -> [line], only for an epic under rules-198.mjs rules198 (else []):
 //   `re-review: off (no untrusted-input paths set)`                    informational, refuses nothing
-//   `re-review: no final review record on this machine; run the PR check where the review was recorded`  (A2-H5)
+//   `re-review: no final review record on this machine; run the PR check where the review was recorded`  (A2-H5),
+//     only when the epic's commits no default ref holds add an untrusted line (none: no line), and never for `push`
+//     (push-rules.mjs: a push before the final review has no fix pass to re-review; the PR gate still refuses)
 //   `fix-review fix: <n> new untrusted lines not reviewed`             informational (A2-H6)
 //   `re-review: <n> new lines in untrusted-input paths (<paths>) since the final review on <from 12>: node
 //     .saen/review-record.mjs start --kind fix-review --epic <folder> --base <from> --commit <head>`   (A2-M17)
+//   A review counts only when done, and a self-attested one only with no guard layer (no .saen/agent-runs.mjs and no
+//   default ref's kit lock listing the guard), as plan-gate.mjs counts a design attack.
 //   FROM is the commit of the epic's newest done review of kind final or security that head holds (newest by ancestry:
 //   a review whose commit is an ancestor of another's is older; equal or unrelated commits by the done line's time,
 //   A2-L7). No untrusted line in from..head: no line. Else the lines are covered only by a done fix-review of the epic
@@ -136,9 +142,19 @@ function unquoted(text) {
   return Buffer.from(bytes).toString('utf8')
 }
 
+/** Why git is too old for --remerge-diff (2.36), or null. */
+function oldGit(git) {
+  const said = git('version').stdout.trim()
+  const [major, minor] = (/^git version (\d+)\.(\d+)/.exec(said) ?? []).slice(1).map(Number)
+  if (major === undefined) return `git cannot tell its version (${safeText(said).slice(0, 80)}), and --remerge-diff needs 2.36 or later`
+  return major > 2 || (major === 2 && minor >= 36) ? null : `git ${major}.${minor} is older than 2.36, which --remerge-diff needs to read a merge's own lines: update git`
+}
+
 /** The counted lines of `range` (git log arguments) with `not` commits left out: [{ path, count }] or { error }. */
 function counted(git, scope, range, not = []) {
-  const log = git('-c', 'core.quotePath=true', 'log', '--format=', '--no-merges', '--no-renames', '--unified=0', '-p',
+  const old = oldGit(git)
+  if (old !== null) return { error: old }
+  const log = git('-c', 'core.quotePath=true', 'log', '--format=', '--remerge-diff', '--no-renames', '--unified=0', '-p',
     '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', ...range,
     '--not', ...not, ...defaultTips(git), '--')
   if (log.status !== 0) return { error: `git cannot read the commits of ${range.join(' ')}` }
@@ -188,7 +204,7 @@ function newest(git, reviews) {
 }
 
 /** The re-review lines of the epic at head (the top of this file). */
-export function rereviewLines(top, epic, head, given) {
+export function rereviewLines(top, epic, head, given, { push = false } = {}) {
   try {
     if (!rules198(top, epic, head)) return []
     const system = systemOf(given)
@@ -199,9 +215,15 @@ export function rereviewLines(top, epic, head, given) {
     if (scope.error) return [`re-review: the untrusted-input paths cannot be read: ${scope.error}`]
     if (scope.off) return [OFF]
     const store = storeOf(top, system)
-    const reviews = reviewsOf(readLines(store), store.wall()).filter((one) => one.epic === epic && one.state === 'done')
+    const guard = existsSync(join(top, '.saen', 'agent-runs.mjs')) || guardListed(top) // a self-attested review counts only without it (plan-gate.mjs)
+    const reviews = reviewsOf(readLines(store), store.wall()).filter((one) => one.epic === epic && one.state === 'done' &&
+      (one.done.attested !== 'self' || !guard))
     const finals = reviews.filter((one) => ['final', 'security'].includes(one.kind) && holds(git, one.commit, at))
-    if (finals.length === 0) return [NO_FINAL]
+    if (finals.length === 0) { // the lines first: an epic with none owes no re-review; a push before the final review has no fix pass
+      const any = counted(git, scope, [at])
+      if (any.error) return [`re-review: ${any.error}`]
+      return any.length === 0 || push ? [] : [NO_FINAL]
+    }
     const from = newest(git, finals).commit
     const all = counted(git, scope, [`${from}..${at}`])
     if (all.error) return [`re-review: ${all.error}`]

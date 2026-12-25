@@ -64,7 +64,9 @@ const [MAX_STATE, MAX_DOC, MAX_LISTED, MAX_TEXT] = [16 * 1024 * 1024, 1024 * 102
 const RULING = /^- (\d{4}-\d{2}-\d{2}) (\S+) = (.+?): (.+) \(by the lead\)$/
 const MEANT = 'the write meant is in the state file' // a refused change may hold a secret: the report never prints it
 const WRITES = 'check-records/judge-writes.jsonl' // judge-writes.mjs THE RECORD
-const [EVENTS, UNIT_SUITE, OWNER] = ['leases/events.jsonl', /^commands\.unit(?:All|Shared)$/, /\bowners?\b/i] // broker-log.mjs EVENTS; broker-builder.mjs's why lines
+const [EVENTS, UNIT_SUITE] = ['leases/events.jsonl', /^commands\.unit(?:All|Shared)$/] // broker-log.mjs EVENTS; broker-builder.mjs's why lines
+// broker-builder.mjs OWNER, the same (a test pins them equal): the owner as the one who spoke, not the word alone (F-L9)
+export const OWNER = /\bowners?(?:'s|’s|s'|’)|\b(?:per|by|from)\s+(?:the\s+)?owners?\b|\bowners?\s+(?:said|says|asked|asks|approved|approves|agreed|agrees|wants|wanted|told|tells|ruled|rules|ruling|decided|decides|confirmed|confirms|requested|requests|chose|okayed|ok'd|accepted|allowed|gave|signed)\b/i
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 /** Text from a file, safe in a report line. See the top of this file. */

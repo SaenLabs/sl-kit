@@ -575,7 +575,7 @@ function noteSettingsName(name, budget) {
   if (GIT_SETTINGS_NAME.test(name)) budget.settingsName = true
 }
 
-const LSOF_PORT = /^(tcp)?:\d{1,5}$/, KILL_LISTEN = /^kill[ \t]+\$\(lsof[ \t]+-tiTCP:([1-9]\d{0,4})[ \t]+-sTCP:LISTEN\)$/ // 1.9.8 (119.19): the one listener form, alone; judged as `lsof -ti :<port> | xargs kill`, and refused on a port the machine file protects
+const KILL_LISTEN_LINE = 'kill $(lsof -tiTCP:<port> -sTCP:LISTEN) checks only that the port is not one the machine file (prod.protected.ports) protects, and this port is, or the machine file cannot be read. Its listener may not be yours: node .saen/stop-server.mjs <port> makes the full checks (only your own listener, in your work tree).', LSOF_PORT =/^(tcp)?:\d{1,5}$/, KILL_LISTEN =/^kill[ \t]+\$\(lsof[ \t]+-tiTCP:([1-9]\d{0,4})[ \t]+-sTCP:LISTEN\)$/ // 1.9.8 (119.19): the one listener form, alone; judged as `lsof -ti :<port> | xargs kill`, and refused on a port the machine file protects
 function isLsofCommand(cmd) {
   const v = cmd.words.map((w) => w.value)
   return v.length === 3 && v[0] === 'lsof' && v[1] === '-ti' && LSOF_PORT.test(v[2]) && cmd.words.every(isLiteral) && !cmd.redirects.length
@@ -1679,7 +1679,7 @@ if (!process.commandGuardLibrary) {
     let text
     let before
     try {
-      const command = checkPayload(Buffer.concat(chunks)), P = killPort ? await (await approvalsHelper())?.kitModule('./prod-guard.mjs') : null, machine = P?.machineOf(); if (killPort && (!P || P.unsure(machine) || P.isProtectedPort(killPort, machine))) refuse('kill') // 119.19 DW-9: prod-guard.mjs, as check-gate.mjs is loaded
+      const command = checkPayload(Buffer.concat(chunks)), P = killPort ? await (await approvalsHelper())?.kitModule('./prod-guard.mjs') : null, machine = P?.machineOf(); if (killPort && (!P || P.unsure(machine) || P.isProtectedPort(killPort, machine))) throw new Refusal('kill', KILL_LISTEN_LINE) // 119.19 DW-9: prod-guard.mjs, as check-gate.mjs is loaded; S-L6: its own line
       await softly(() => checkPair(command, hookInput))
       if (command !== undefined) await softly(() => checkBroker(command))
       if (command !== undefined) await softly(() => checkEpicPr(command))

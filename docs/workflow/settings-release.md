@@ -47,7 +47,15 @@ and each gate that reads the key exits 3.
   commit, and the epic's merge base with the default branch holds the adopt commit. An epic with no Ready answer yet
   counts as at or after it. The Ready answer is before the adopt commit only when the record's date is before the adopt
   commit's date and the first commit that holds the record does not hold the adopt commit, so a record dated back does
-  not leave the rules.
+  not leave the rules. An epic branch cut before the adopt commit stays on the 1.9.7 rules until it merges the default
+  branch (no watchman line says so yet).
+
+**Adopting 1.9.8, after the adopt commit:** merge the default branch into every open epic branch and story worktree
+before its next check, as a 1.9.7 copy reads the new lines as broken: review-store `ruling`; check-record
+`release-run`; review kinds `release`, `design-attack` and `fix-review`; the token line's `models`; refusal keys
+`checklist`, `edit-tool-only`, `wip-push` and `carried`; the pool's `fresh` and `rests`, event `stack-stale`; merge
+event `no-map`; and the files `docs/releases/checks/`, `_evidence/approvals-carried.jsonl`. Then, on each machine,
+run `node .saen/watchman.mjs install` and `node .saen/hooks.mjs add` again.
 
 ## The second-machine keys
 
@@ -56,7 +64,7 @@ its key or file is set.
 
 | Key | Value | When missing |
 |---|---|---|
-| `commands.stackFresh` | the repo's own command, `{stack}` replaced: exit 0 fresh, 1 stale, else unknown; 60 s limit. Read from the default refs and from HEAD of the worktree that takes the stack; HEAD's text differing from the default refs': refused | every stack is fresh |
+| `commands.stackFresh` | the repo's own command, `{stack}` replaced: exit 0 fresh, 1 stale, else unknown; 60 s limit. Read from the default refs and from HEAD of the worktree that takes the stack; HEAD's text differing from the default refs': refused; HEAD with no text runs the default refs' | every stack is fresh |
 | `.saen/skips-by-platform.json` | a file, not a key: `{ "v": 1, "darwin": [...], "linux": [...], "win32": [...], "known": { ... } }`; a skip is `{ "check", "test", "reason" }`, a known failure `{ "check", "line", "reason" }`; default refs only | no platform skips |
 | `checks.worktreeReady` | `true` or `false`; default refs only | `false` |
 | `tools.python` | a path starting with `/`, or one command word; default refs only | `python3` on PATH |

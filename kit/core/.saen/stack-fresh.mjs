@@ -10,9 +10,11 @@
 // parsed as strict JSON; opt-in.mjs is not used, as it drops keys it does not know) of each default ref (origin/HEAD's
 // target, origin/main and origin/master that resolve; else local main or master) and of HEAD of the lease's worktree.
 // No default ref sets it: off, nothing runs and every stack is fresh (the repo's opt-in: a broker take has no epic, so
-// rules198 cannot apply). The default refs set two texts, or HEAD's text is not theirs (a branch cannot change what
-// checks it): refused, nothing runs. A default ref's blob that is not JSON: unknown, nothing runs.
-// THE ANSWER of freshOf: the command runs in the lease's worktree with SAEN_STACK_ID (the number), SAEN_STACK_NAME,
+// rules198 cannot apply). The default refs set two texts, or HEAD sets a text that is not theirs (a branch cannot change
+// what checks it): refused, nothing runs; a HEAD that does not set it runs theirs. A default ref's blob that is not
+// JSON: unknown, nothing runs.
+// THE ANSWER of freshOf: the command runs in the lease's worktree, its environment without secret names
+// (worktree-setup.mjs isSecretName, S-L7), with SAEN_STACK_ID (the number), SAEN_STACK_NAME,
 // the stack's ports (SAEN_PORTS, SAEN_PORT) and a 60 s limit (its process group stopped, as broker-stacks.mjs's runner
 // does); exit 0 `fresh`, exit 1 `stale` with its first output line (escaped, at most 200 characters) as `why`, any other
 // end `unknown` with `exit <c>` or `stopped at 60 s`.
@@ -49,6 +51,7 @@ import { nameIn, portsOf, withPorts } from './broker-ports.mjs'
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
 import * as PROD from './prod-guard.mjs'
 import { safeText } from './run-ledger.mjs'
+import { isSecretName } from './worktree-setup.mjs'
 
 export const [FRESH_LIMIT_MS, REST_MS, SETTLE_MS] = [60_000, 30 * 60_000, 200]
 const [TAIL_LINES, TAIL_BYTES, WHY_MAX, KEEP_CHARS, FIRST_CHARS, GIT_MS] = [20, 4096, 200, 16_384, 1024, 10_000]
@@ -103,8 +106,8 @@ export function freshCommand(worktree, system = {}) {
   const texts = [...new Set(read.map((one) => one.value).filter(isText))]
   if (texts.length === 0) return { off: true }
   if (texts.length > 1) return { state: 'refused', why: "the default refs' commands.stackFresh differ" }
-  const head = settingOf(run, 'HEAD')
-  return head.bad || head.value !== texts[0] ? { state: 'refused', why: REFUSED } : { text: texts[0] }
+  const head = settingOf(run, 'HEAD') // a HEAD that does not set it takes the default refs' text (F-M11)
+  return head.bad || (head.value !== null && head.value !== texts[0]) ? { state: 'refused', why: REFUSED } : { text: texts[0] }
 }
 
 /** Whether a stack is fresh for the lease (THE ANSWER): { state: fresh | stale | unknown | refused, why }. */
@@ -116,7 +119,7 @@ export async function freshOf(stack, lease, system = {}) {
   if (!isText(cmd.text)) return { state: cmd.state, why: cmd.why }
   const label = nameIn(stack)
   if (!LABEL.test(label) || attempt(() => PROD.stackRefused(label, system), true)) return { state: 'unknown', why: `stack ${safeText(label).slice(0, 32)} is not a name the broker runs a command for` }
-  const env = withPorts({ ...attempt(() => system.env(), {}) }, portsOf(stack))
+  const env = withPorts(Object.fromEntries(Object.entries(attempt(() => system.env(), {}) ?? {}).filter(([name]) => !isSecretName(name))), portsOf(stack))
   for (const key of ['SAEN_STACK_ID', 'SAEN_STACK_NAME', 'SAEN_STACK_LEAN', 'SAEN_LEASE']) delete env[key]
   Object.assign(env, { SAEN_STACK_ID: String(stack.n), SAEN_STACK_NAME: label })
   const limitMs = Number.isFinite(system.freshLimitMs) ? system.freshLimitMs : FRESH_LIMIT_MS

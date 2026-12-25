@@ -35,9 +35,11 @@
 //     git that cannot answer): true, the stricter rules.
 //   - Else true when both hold:
 //       the Ready answer is at or after it: the README at `tip` has no Ready record yet (it will be given under 1.9.8),
-//         or the record's date is on or after the adopt commit's committer date (its own time zone), or the first
-//         commit of `tip`'s history that holds that Ready line has the adopt commit in its history (a record dated
-//         back cannot leave the rules);
+//         or the record's date is after the adopt commit's committer date (its own time zone), or the first commit of
+//         `tip`'s history that holds that Ready line has the adopt commit in its history, or no commit holds it (a
+//         record dated back cannot leave the rules; one dated on the adopt day is judged by that commit, so an epic
+//         approved that day on a branch cut before the adopt commit keeps the 1.9.7 rules after it merges the default
+//         branch);
 //       the merge base of `tip` and the first default ref has the adopt commit in its history (a merge base git
 //         cannot find: true).
 //   A bad `epic` or `tip` name: true.
@@ -215,7 +217,7 @@ export function rules198(top, epic, tip = 'HEAD', run = gitIn(top)) {
     const path = `docs/epics/${epic}/README.md`
     const [readme] = blobs(top, [`${head}:${path}`]) ?? [null]
     const ready = readme === null ? null : parseRecords(readme).ready
-    if (ready && ready.date < adopt.day) {
+    if (ready && ready.date <= adopt.day) { // F-M9: on the adopt day too, the record's first commit decides
       const recorded = readyCommit(top, run, head, path, readme)
       if (recorded !== null && inHistory(run, adopt.commit, recorded) === false) return false
     }

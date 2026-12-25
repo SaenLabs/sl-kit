@@ -144,6 +144,15 @@ describe('DW-4: rules198 says which rules an epic is under', () => {
     expect(rules198(dir, '8-branch'), 'merged with the default branch after its Ready answer').toBe(true)
   })
 
+  it('F-M9: an epic approved on the adopt day on a branch cut before the adopt commit stays false after it merges the default branch', () => {
+    const dir = repo()
+    git(dir, ['checkout', '-q', 'feature/epic-8-branch'])
+    commit(dir, '2026-02-01', { [epicFile('8-branch')]: readme('2026-02-01') }, 'epic 8 ready on the adopt day')
+    expect(rules198(dir, '8-branch')).toBe(false)
+    git(dir, ['merge', '-q', '--no-ff', '-m', 'merge main', 'main'], '2026-02-02T12:00:00+00:00')
+    expect(rules198(dir, '8-branch'), 'its Ready record was first committed without the adopt commit').toBe(false)
+  })
+
   it('a Ready record dated back, on a branch cut after the adopt commit, is still true', () => {
     const dir = repo()
     commit(dir, '2026-02-03', { [epicFile('6-new')]: readme('2025-06-01') }, 'epic 6 ready, the date written back')

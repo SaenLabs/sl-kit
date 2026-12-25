@@ -13,15 +13,21 @@
 // approvals-carry.mjs for each field. `prev` is the sha256 of the line before (its text, no line break), 64 zeros for
 // the first; the chain is intact when every line has its shape and its `prev`.
 //
-// THE ACCEPT LINES: <state folder>/approvals-carried/<repo id>.jsonl, { v: 1, time, epic, record, sha256, plan }
-// (run-ledger.mjs: folder 0700, file 0600, this user's regular file, never a link).
+// THE ACCEPT LINES: <state folder>/check-records/approvals-carried/<repo id>.jsonl, { v: 1, time, epic, record,
+// sha256, plan, line } (run-ledger.mjs: folder 0700, file 0600, this user's regular file, never a link). `line` is the
+// sha256 of the accepted carried line's raw text (no line break): an accept binds that one line, not any line of the
+// same epic, record, sha256 and plan (PR fix S-M1). The folder is inside check-records/, so the command guard's records rule
+// (check-gate.mjs recordsWrite) refuses a hand write into it from inside Claude (PR fix S-H1).
 //
 // THE CARRIED ATTACK (carriedAttack): for the Ready gate's attack rule on a machine with no done design attack of the
-// plan: the carried file committed at HEAD has an intact chain and a Ready to implement line of the epic whose `plan`
-// is the plan judged and that names an `attack`, and an accept line of this machine has the same epic, record, sha256
-// and plan. It covers that plan only: a plan changed after it is not covered.
+// plan, and only when the README's Ready record itself counted as carried (`record`: its session and quote; PR fix
+// S-H1): the carried file committed at HEAD has an intact chain and a Ready to implement line of the epic with that
+// session and quote, whose `plan` is the plan judged (the plan at the Ready record's first commit, plan-gate.mjs
+// readyAt) and that names an `attack`, and an accept line of this machine binds that line. It covers that plan only: a
+// plan changed after it is not covered.
 //
-// Exports: CARRIED, ZERO, KEYS, READY_KEYS, carriedPath, committed, chainOf, acceptStore, sameAccept, carriedAttack.
+// Exports: CARRIED, ZERO, KEYS, READY_KEYS, ACCEPTS, carriedPath, committed, chainOf, acceptStore, sameAccept,
+// carriedAttack.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -34,7 +40,9 @@ export const ZERO = '0'.repeat(64)
 export const KEYS = Object.freeze(['v', 'time', 'epic', 'record', 'session', 'offset', 'at', 'quote', 'sha256', 'plan', 'prev'])
 export const READY_KEYS = Object.freeze(['v', 'time', 'epic', 'record', 'session', 'offset', 'at', 'quote', 'sha256', 'plan', 'attack', 'prev'])
 const READY = 'Ready to implement'
-const ACCEPT_KEYS = ['v', 'time', 'epic', 'record', 'sha256', 'plan']
+const ACCEPT_KEYS = ['v', 'time', 'epic', 'record', 'sha256', 'plan', 'line']
+/** The accept lines' folder in the state folder (THE ACCEPT LINES above; watchman-release.mjs reads it too). */
+export const ACCEPTS = 'check-records/approvals-carried'
 const MAX_QUOTE = 300
 const MAX_FILE = 4 * 1024 * 1024
 const NAMES = new Set(['Plan approved', 'UI approved', READY])
@@ -77,12 +85,13 @@ function lineShape(one) {
   return ok ? one : null
 }
 
-/** The chain of a carried file's text: { lines, last (the sha256 of the last line, or 64 zeros) } or { broken: <line number> }. */
+/** The chain of a carried file's text: { lines, hashes (each line's sha256, in order), last (the sha256 of the last
+ * line, or 64 zeros) } or { broken: <line number> }. */
 export function chainOf(text) {
   const raws = String(text).split('\n')
   if (raws.at(-1) !== '') return { broken: raws.length }
   raws.pop()
-  const lines = []
+  const [lines, hashes] = [[], []]
   let prev = ZERO
   for (const [i, raw] of raws.entries()) {
     let one = null
@@ -90,8 +99,9 @@ export function chainOf(text) {
     if (one === null || one.prev !== prev) return { broken: i + 1 }
     lines.push(one)
     prev = sha256(raw)
+    hashes.push(prev)
   }
-  return { lines, last: prev }
+  return { lines, hashes, last: prev }
 }
 
 /** The state folder's reader and writer of this machine's accept lines for the repo at `top`. */
@@ -99,36 +109,41 @@ export function acceptStore(top, system) {
   const id = (system.repoId ?? ((at) => repoOf(at).repo))(top)
   if (typeof id !== 'string' || id === '') throw new Error('the repo id cannot be read')
   const state = openState({ ...LEDGER_SYSTEM, ...(typeof system.stateDir === 'function' ? { stateDir: system.stateDir } : {}) })
-  const name = `approvals-carried/${id}.jsonl`
+  const name = `${ACCEPTS}/${id}.jsonl`
   const read = () => {
     const bytes = state.read(name)
     const out = []
     for (const raw of bytes === null ? [] : bytes.toString('utf8').split('\n').filter(Boolean)) {
       let one = null
       try { one = JSON.parse(raw) } catch { continue }
-      if (one?.v === 1 && Object.keys(one).join() === ACCEPT_KEYS.join() && ISO.test(one.time) && HEX.test(one.sha256) && HEX.test(one.plan)) out.push(one)
+      if (one?.v === 1 && Object.keys(one).join() === ACCEPT_KEYS.join() && ISO.test(one.time) && HEX.test(one.sha256) && HEX.test(one.plan) && HEX.test(one.line)) out.push(one)
     }
     return out
   }
   return { read, add: (one) => appendLine(state, name, one), name: join(state.path, ...name.split('/')) }
 }
-export const sameAccept = (line, one) => one.epic === line.epic && one.record === line.record && one.sha256 === line.sha256 && one.plan === line.plan
+/** True when accept line `one` binds carried line `line`, whose raw text's sha256 is `hash` (S-M1). */
+export const sameAccept = (line, one, hash) => one.epic === line.epic && one.record === line.record && one.sha256 === line.sha256 &&
+  one.plan === line.plan && typeof hash === 'string' && one.line === hash
 
 /**
  * THE CARRIED ATTACK (top of this file): { attack, accepted } of the accepted carried Ready line of epic `folder` whose
- * plan is `plan`, or null (no such line, a broken chain, nothing accepted, or anything that cannot be read). Never throws.
+ * plan is `plan` and whose session and quote are the counted Ready record's (`record`: { session, quote }), or null
+ * (no record, no such line, a broken chain, nothing accepted, or anything that cannot be read). Never throws.
  */
-export function carriedAttack(top, folder, plan, system) {
+export function carriedAttack(top, folder, plan, system, record) {
   try {
+    if (typeof record?.session !== 'string' || typeof record.quote !== 'string') return null
     const text = committed(top, 'HEAD', folder)
     if (!text) return null
     const chain = chainOf(text)
     if (chain.broken) return null
-    const lines = chain.lines.filter((one) => one.epic === folder && one.record === READY && one.plan === plan)
+    const lines = chain.lines.map((one, i) => [one, chain.hashes[i]]).filter(([one]) => one.epic === folder && one.record === READY &&
+      one.plan === plan && one.session === record.session && one.quote === record.quote)
     if (lines.length === 0) return null
     const accepted = acceptStore(top, system).read()
-    for (const one of lines.reverse()) {
-      const yes = accepted.filter((a) => sameAccept(one, a)).at(-1)
+    for (const [one, hash] of lines.reverse()) {
+      const yes = accepted.filter((a) => sameAccept(one, a, hash)).at(-1)
       if (yes) return { attack: one.attack, accepted: yes.time }
     }
     return null

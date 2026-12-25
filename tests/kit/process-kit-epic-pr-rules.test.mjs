@@ -21,6 +21,7 @@ const GATE = await import(join(CORE, 'check-gate.mjs'))
 const REPORT = await import(join(CORE, 'release-report.mjs'))
 const { appendPart, commandHash, SYSTEM: BATCH_SYSTEM } = await import(join(CORE, 'batch-records.mjs'))
 const { appendOwed } = await import(join(CORE, 'owed.mjs'))
+const REC = await import(join(CORE, 'review-record.mjs'))
 
 const EPIC = '12-demo'
 const OTHER = '13-other'
@@ -110,6 +111,15 @@ class Lab {
   rules(base = null) {
     return RULES.prRules198(this.top, EPIC, base, this.head(), this.system)
   }
+  /** A done final review of HEAD, by review-record.mjs in this process (no guard layer: self-attested); its id. */
+  async final() {
+    let out = ''
+    const system = { ...REC.SYSTEM, stateDir: () => this.state, cwd: () => this.top, out: (text) => (out += text), err: () => {} }
+    expect(await REC.main(['start', '--epic', EPIC, '--commit', this.head(), '--kind', 'final'], system)).toBe(0)
+    const id = out.trim().split('\n').at(-1)
+    expect(await REC.main(['done', '--id', id, '--findings', 'none'], system)).toBe(0)
+    return id
+  }
   cover() {
     return RULES.coverLines(this.top, EPIC, this.base, this.head(), this.system)
   }
@@ -145,6 +155,7 @@ describe('DW-1 coverLines: the entries cover every code path the epic changed', 
   it('a covering route entry: no line', async () => {
     const lab = await billing()
     expect(lab.cover()).toEqual([])
+    await lab.final() // F-M2: the PR rule asks the done final review too
     expect(lab.rules()).toEqual([])
   })
 
@@ -209,6 +220,7 @@ describe('DW-2 and B-5: appendOnly between the PR\'s base and head is part of th
     expect(ran.code, ran.err).toBe(0)
     lab.commit(null, '', 'the correct row')
     lab.units()
+    await lab.final()
     expect(lab.rules()).toEqual([noEntry('route:/billing', 'app/billing/pay.js')])
   })
 
@@ -232,6 +244,7 @@ describe('DW-2 and B-5: appendOnly between the PR\'s base and head is part of th
     const text = readFileSync(join(lab.top, path), 'utf8').split('\n').filter((line) => !line.startsWith('| add |'))
     lab.commit(path, text.join('\n'), 'a row removed by hand')
     lab.units()
+    await lab.final()
     expect(lab.rules()).toEqual([`checks: ${path}: row 13-1 (add) was removed`])
   })
 })
@@ -315,5 +328,33 @@ describe('DW-6 release-report.mjs check prints the same lines for each --epic', 
     expect(await lab.report()).toContain(noEntry('route:/billing', 'app/billing/pay.js'))
     const old = await billing([ROUTE('route:/home')], { version: '1.9.7' })
     expect((await old.report()).some((line) => line.includes('release entry'))).toBe(false)
+  })
+})
+
+describe('PR fix pass group B: the done final review (F-M2) and a repo with no commands.unitAll (F-M1)', () => {
+  const noReview = (head) => `checks: the final review comes before the epic PR on ${EPIC}'s integration branch: no done final review of ${EPIC}; ` +
+    `record the review: node .saen/review-record.mjs start --epic ${EPIC} --commit ${head} --kind final, then done --id <id> --findings <ids|none>`
+  it('F-M2: no done final review: the PR rule says so; one on HEAD: no line; a code commit after it: the code change is named', async () => {
+    const lab = await billing()
+    expect(lab.rules()).toEqual([noReview(lab.head())])
+    expect(RULES.PARTS.at(-1).toString()).toContain('reviewLines')
+    const id = await lab.final()
+    expect(lab.rules()).toEqual([])
+    const later = lab.commit('app/billing/pay.js', 'three\n', 'a change after the review')
+    lab.units()
+    const [line] = lab.rules()
+    expect(line).toContain(`code changed: app/billing/pay.js, after review ${id} on ${s12(lab.git('rev-parse', 'HEAD~1'))}, outside its fix ranges`)
+    expect(line).toContain(`--commit ${later} --kind final`)
+    expect(RULES.prRules198(new Lab({ version: '1.9.7' }).top, EPIC, null, lab.head(), lab.system)).toBeNull()
+  })
+  it('F-M1: no default ref sets commands.unitAll: the line says it is not set and how to set it, not "no longer"', async () => {
+    const lab = new Lab()
+    lab.commit('.saen/process.json', `${JSON.stringify({ layers: ['core'], releaseChecks: { routeMap: ROUTES } }, null, 2)}\n`, 'no unitAll on main')
+    lab.branch()
+    lab.commit('app/home/index.js', 'two\n', 'a code change')
+    const [line] = lab.touched()
+    expect(line).toBe(`checks: the default branch sets no commands.unitAll, so no batch check can be green: set it in the default branch's ` +
+      `.saen/process.json, then node .saen/batch-check.mjs --epic ${EPIC} (nothing falls back to a full run under the 1.9.8 rules)`)
+    expect(line).not.toContain('no longer')
   })
 })

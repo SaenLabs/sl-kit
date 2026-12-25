@@ -19,17 +19,21 @@
 //            the default tip still needs its release review
 //   main     C is the tip of a default ref (origin/HEAD's target, origin/main, origin/master; with none, local main or
 //            master), whatever branch, or a detached HEAD, it is on: the main run
+//   released C changes only documents after a commit S with a passed, clean release run (the release-run records): the
+//            release close commit and the documents after a release (F-H6)
 //   ruled    anything else, on any branch name (H6): only with an owner ruling (THE RULING); with none it is refused, and
-//            the refusal names the touched check (`node .saen/batch-check.mjs --epic <epic>`)
+//            the refusal names the touched check (`node .saen/batch-check.mjs --epic <epic>`). A commit of no epic (a
+//            fix/ or chore branch, F-H6) takes the ruling route too, without the epic's steps (its Ready, another epic)
 // THE RULING (`full-check.mjs start --owner-ruling "<quote>"`, H7). The quote, 12 to 300 characters, is found in an owner
 // message (approvals-transcript.mjs ownerMessages: a typed message or a question-box answer; never assistant, subagent or
 // peer text) of a session log of this repo: `<home>/.claude/projects/<name>/<session id>.jsonl`, <name> the path of one of
 // the repo's worktrees with every character but A-Z, a-z and 0-9 as `-` (session-roles.mjs's rule), each log changed in
 // the last 24 h (at most MAX_LOGS, newest first). CLAUDE_CODE_SESSION_ID chooses nothing. The message must be within the
-// 24 h before the run; hold the words `full run`; not start with a refusal word (approvals-transcript.mjs refusalStart);
-// name no other epic; come after the epic's Ready to implement message (the first owner message that fits the README's
-// Ready record at C, as approvals.mjs fits words, date and key; with none found, the end of the day after the record's
-// date); and not have been used before. A ruling needs the epic: --epic, or the integration branch C is the tip of.
+// 24 h before the run; the quote itself must hold the words `full run`; the message must not start with a refusal word
+// (approvals-transcript.mjs refusalStart); name no other epic; come after the epic's Ready to implement message (the
+// first owner message that fits the README's Ready record at C, as approvals.mjs fits words, date and key; with none
+// found, the end of the day after the record's date); and not have been used before. The epic: --epic, or the
+// integration branch C is the tip of; with neither, the epic steps are skipped and the ruling line names NO_EPIC.
 // USED ONCE: the runner adds the review store's ruling line (review-record.mjs recordRuling: the session and the byte
 // offset of the message) before the run, once the rest of the plan holds; a second use of the message is refused.
 // THE RELEASE RUN (planOf, for full-check.mjs; H8): its lease is of class `release`; it needs a done release review that
@@ -42,7 +46,9 @@
 // THE LEASE LABELS (labelOf, M8, lead ruling R22): `<run id> rel <V> rv <8 hex>` (rv: the review id's first 8 hex after
 // its `r`); a ruled run `<run id> rv <8 hex> ruling <8 hex>` (ruling: the first 8 hex of the quote's sha256), `<run id>
 // no-review ruling <8 hex>` with --no-review, `<run id> ruling <8 hex>` with no review; each at most 64 characters (the
-// broker's limit): the run id is cut from its end to fit. Any other run keeps full-check-results.mjs's (1.9.7's).
+// broker's limit): the run id is cut from its end to fit, never past its time; a release label whose version is too
+// long for that drops ` rv <8 hex>`, then has its version cut from its end (F-L3). No label holds a parenthesis, so a
+// 1.9.7 broker on the same machine counts the lease (F-L1). Any other run keeps full-check-results.mjs's (1.9.7's).
 // THE PUSH (touchedPass, for local-gate.mjs, M8): under the 1.9.8 rules a commit that is the tip of exactly one epic's
 // integration branch counts as passed when story 119.3's touchedLines (epic-pr-rules.mjs) prints nothing, and as not
 // passed, with those lines, otherwise, whatever pass record it has; else null (the pass record decides as in 1.9.7).
@@ -64,9 +70,9 @@ import { parseRecords } from './approvals-records.mjs'
 import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
 import { isDocument } from './change-map.mjs'
 import { appendChained, chained, isRecord, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { writeReleaseRun } from './check-records-next.mjs'
+import { readBoth, writeReleaseRun } from './check-records-next.mjs'
 import { integrationName, releaseRule } from './review-gate.mjs'
-import { readLines, recordRuling, recordWhy } from './review-store.mjs'
+import { readLines, recordRuling, recordWhy, usedFor } from './review-store.mjs'
 import { rules198 } from './rules-198.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -86,6 +92,7 @@ const ROW = /^\| ([a-z]+) \| ([^ |]+) \| ([^ |]+) \| (\{[^|]*\}) \| ([0-9a-f]{16
 const FOLLOWS = /^Follows: (none|[0-9a-f]{16})$/
 const [HEADER_LINES, FOLLOWS_AT] = [9, 5]
 const [DAY, MAX_LOGS, QUOTE, LABEL_MAX] = [86_400_000, 200, { min: 12, max: 300 }, 64] // LABEL_MAX: broker.mjs WHAT
+const RUN_KEPT = 'w0123456789ab-20261224T100000000'.length // a run id kept to its time (broker-full-only.mjs CUT_RUN)
 const RUN_WHAT = { passed: 'pass', cut: 'cut', incomplete: 'incomplete', changed: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const STORE = { chained, appendChained, storeName, isRecord } // check-records.mjs's store, for check-records-next.mjs
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
@@ -163,6 +170,24 @@ export function releaseStartOf(top, commit, system = SYSTEM) {
   return defaultTips(git).some((tip) => holds(git, start.commit, tip)) ? start : null
 }
 
+/** True when the change from `from` to `to` (from an ancestor of to, or equal) is documents only. */
+const docsOnly = (git, from, to) => {
+  if (from === to) return true
+  if (!holds(git, from, to)) return false
+  const changed = git('diff', '--name-only', '--no-renames', '-z', from, to, '--')
+  return changed.status === 0 && changed.stdout.split('\0').every((path) => path === '' || isDocument(path))
+}
+
+/** THE RULE's released (F-H6): the newest passed, clean release run (check-records-next.mjs's release-run records) on
+ * a commit S that C holds with documents only between: { version, commit: S }, or null (none, or a store that cannot
+ * be read). So the release close commit and the documents after a release take no ruling. */
+function releasedOf(top, commit, system) {
+  const git = gitOf(top, system)
+  const runs = attempt(() => readBoth(system, STORE).map((one) => one.record), []).filter((one) => one.kind === 'release-run' &&
+    one.what === 'pass' && one.clean === true && COMMIT.test(one.commit ?? ''))
+  return runs.reverse().find((one) => docsOnly(git, one.commit, commit)) ?? null
+}
+
 /** The epic of `commit`: `asked` (--epic), else the one folder of docs/epics at it whose integration branch is HEAD's
  * (when HEAD is that commit) or a branch whose tip it is; null for none or two. */
 function epicAt(commit, asked, git) {
@@ -181,7 +206,8 @@ function epicAt(commit, asked, git) {
 // ── the rule ─────────────────────────────────────────────────────────────────
 /**
  * THE RULE at the top of this file for a run on `commit` in the repo at `top`: { kind, epic, line } (kind old, main,
- * release with { version, commit: S } beside, or ruled with `ruling`: findRuling's), or { refused }. `epic` is --epic.
+ * release with { version, commit: S } beside, released, or ruled with `ruling`: findRuling's), or { refused }. `epic`
+ * is --epic.
  * It writes nothing (planOf records a ruling).
  */
 export function planRun({ top, commit, ownerRuling, system = SYSTEM, epic: asked }) {
@@ -195,6 +221,10 @@ export function planRun({ top, commit, ownerRuling, system = SYSTEM, epic: asked
     return { kind: 'release', epic: null, ...release, line: `full run rule: the release run of ${release.version} on ${short(release.commit)}` }
   }
   if (defaultTips(git).includes(commit)) return { kind: 'main', epic, line: `full run rule: ${short(commit)} is a default ref's tip (the main run)` }
+  const released = releasedOf(top, commit, own)
+  if (released !== null) {
+    return { kind: 'released', epic, line: `full run rule: ${short(commit)} changes only documents after ${short(released.commit)}, whose release run of ${released.version} passed` }
+  }
   const what = `${short(commit)} is neither a default ref's tip nor a release start commit`
   if (ownerRuling === undefined) {
     return { refused: `full run rule: ${what}: the full run is for the release (node .saen/release-checks.mjs start --version <v>) ` +
@@ -231,22 +261,22 @@ export function findRuling({ top, commit, epic, quote }, system = SYSTEM) {
   const own = storesOf(top, system)
   const bad = quoteWhy(quote)
   if (bad !== null) return { why: bad }
-  if (typeof epic !== 'string') return { why: "a ruling is for an epic: pass --epic <folder> (this commit is the tip of no epic's integration branch)" }
-  const readme = gitOf(top, own)('cat-file', 'blob', `${commit}:docs/epics/${epic}/README.md`)
-  const ready = readme.status === 0 ? parseRecords(readme.stdout).ready : null
-  if (!ready?.words) return { why: `docs/epics/${epic}/README.md at ${short(commit)} has no Ready to implement record` }
+  if (!FULL_RUN.test(normalise(quote))) return { why: 'the quote does not hold the words "full run"' } // S-L2: the quote, not the whole message
+  const noEpic = typeof epic !== 'string' // F-H6: a commit of no epic (a fix/ or chore branch) has no Ready to come after
+  const readme = noEpic ? null : gitOf(top, own)('cat-file', 'blob', `${commit}:docs/epics/${epic}/README.md`)
+  const ready = readme?.status === 0 ? parseRecords(readme.stdout).ready : null
+  if (!noEpic && !ready?.words) return { why: `docs/epics/${epic}/README.md at ${short(commit)} has no Ready to implement record` }
   const read = messagesOf(top, own)
   if (read.why !== undefined) return read
   const fitsReady = (m) => (ready.session === null || m.session === ready.session) && wordsFit(ready.words, m) && dateFits(ready.date, m.time) &&
     keyFits(m, 'ready') && !refusalStart(m)
-  const readyAt = Math.min(Date.parse(`${ready.date}T00:00:00Z`) + 2 * DAY, ...read.messages.filter(fitsReady).map((m) => m.time))
+  const readyAt = noEpic ? -Infinity : Math.min(Date.parse(`${ready.date}T00:00:00Z`) + 2 * DAY, ...read.messages.filter(fitsReady).map((m) => m.time))
   const used = usedOf(own)
-  const number = Number(epic.split('-')[0])
+  const number = noEpic ? NaN : Number(epic.split('-')[0])
   return pick(read.messages, [
     ...quoteTests(quote, own.wall(), DAY),
-    [(m) => FULL_RUN.test(normalise(m.text)), () => 'the owner message does not hold the words "full run"'],
     [(m) => !refusalStart(m), () => 'the owner message starts with a refusal (no, not, wait, stop, change, hold)'],
-    [(m) => !namesOtherEpic(m, number), () => `the owner message names another epic, not epic ${number}`],
+    [(m) => noEpic || !namesOtherEpic(m, number), () => `the owner message names another epic, not epic ${number}`],
     [(m) => m.time > readyAt, () => `the owner message is not after ${epic}'s Ready to implement message (${iso(readyAt)})`],
     [(m) => !used.has(`${m.session}:${m.n}`), (fits) => `that owner message was used ${used.get(`${fits[0].session}:${fits[0].n}`)} already: each ruling is used once`],
   ], quote)
@@ -296,8 +326,7 @@ function pick(messages, tests, quote) {
   return { session: fits[0].session, offset: fits[0].n, time: fits[0].time, hex: sha256(quote).slice(0, 8) }
 }
 /** The owner messages used already (the review store's ruling lines): `<session>:<offset>` -> what used it. */
-const usedOf = (own) => new Map(readLines(own).filter((line) => line.op === 'ruling')
-  .map((line) => [`${line.session}:${line.offset}`, line.kind === 'builder-why' ? `for the builder run '${line.what}'` : `for full run ${line.run}`]))
+const usedOf = (own) => new Map(readLines(own).filter((line) => line.op === 'ruling').map((line) => [`${line.session}:${line.offset}`, usedFor(line)]))
 
 /** 119.11 (lead ruling R22): an owner-named `--why` of a builder run passes when the text between its double quotes is
  * an owner message (findOwnerQuote, within 24 h) whose message and quote hex were not used before; the use is added to
@@ -327,8 +356,16 @@ export function labelOf(rule, plan, run) {
   if (run === undefined) return undefined
   if (rule.kind !== 'release' && rule.kind !== 'ruled') return plan.label
   const rv = typeof plan.review === 'string' && /^r[0-9a-f]{12}$/.test(plan.review) ? ` rv ${plan.review.slice(1, 9)}` : ''
-  const rest = rule.kind === 'release' ? ` rel ${rule.version}${rv}` : `${plan.review === 'no-review' ? ' no-review' : rv} ruling ${rule.ruling.hex}`
-  return `${run.slice(0, Math.max(1, LABEL_MAX - rest.length))}${rest}`.slice(0, LABEL_MAX) // the broker's 64 (R22): the run id is cut first
+  if (rule.kind !== 'release') {
+    const rest = `${plan.review === 'no-review' ? ' no-review' : rv} ruling ${rule.ruling.hex}` // at most 26: the run id keeps 38
+    return `${run.slice(0, LABEL_MAX - rest.length)}${rest}`
+  }
+  // F-L3: the run id is never cut past its time (RUN_KEPT, broker-full-only.mjs CUT_RUN): a long version first drops
+  // ` rv`, then is cut from its end (no `-` or `.` left last), so the label still names its run
+  const room = LABEL_MAX - Math.min(run.length, RUN_KEPT) - ' rel '.length
+  const version = rule.version.length + rv.length <= room ? null : rule.version.slice(0, room).replace(/[-.]+$/, '')
+  const rest = version === null ? ` rel ${rule.version}${rv}` : ` rel ${version}`
+  return `${run.slice(0, LABEL_MAX - rest.length)}${rest}` // the broker's 64 (R22): the run id is cut first, down to its time
 }
 
 // ── for full-check.mjs ───────────────────────────────────────────────────────
@@ -365,7 +402,7 @@ export function planOf(around, asked, system) {
     if (run !== undefined) {
       const { session, offset } = rule.ruling
       try {
-        recordRuling({ epic: rule.epic, commit, run, session, offset }, storesOf(top, system))
+        recordRuling({ epic: rule.epic ?? NO_EPIC, commit, run, session, offset }, storesOf(top, system))
       } catch (error) {
         return { refused: `full run rule: the owner ruling cannot be used: ${why(error)}` }
       }

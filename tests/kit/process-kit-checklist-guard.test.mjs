@@ -112,12 +112,12 @@ describe('DW-4: the refusal record and a missing guard file', () => {
   }, 60_000)
 })
 
+const CARRIED = 'docs/epics/12-x/_evidence/approvals-carried.jsonl'
+const CARRIED_REFUSED = {
+  status: 2,
+  stderr: 'command-guard: the carried approvals file (docs/epics/<folder>/_evidence/approvals-carried.jsonl) is written only by its command: node .saen/approvals-carry.mjs write --epic <folder>. No override passes this refusal.\n',
+}
 describe('119.19 DW-6, B-7: the carried approvals file is written only by approvals-carry.mjs (key carried, no override)', () => {
-  const CARRIED = 'docs/epics/12-x/_evidence/approvals-carried.jsonl'
-  const CARRIED_REFUSED = {
-    status: 2,
-    stderr: 'command-guard: the carried approvals file (docs/epics/<folder>/_evidence/approvals-carried.jsonl) is written only by its command: node .saen/approvals-carry.mjs write --epic <folder>. No override passes this refusal.\n',
-  }
   const lab = () => {
     const one = new GuardLab()
     one.write(CARRIED, '')
@@ -144,8 +144,53 @@ describe('119.19 DW-6, B-7: the carried approvals file is written only by approv
   it('its own command, reads, git add and a commit pass; a file of another name in _evidence is written freely', async () => {
     const l = lab()
     await each(l, [
-      'node .saen/approvals-carry.mjs write --epic 12-x', 'node .saen/approvals-carry.mjs accept --epic 12-x', `cat ${CARRIED}`, `git add ${CARRIED}`,
+      'node .saen/approvals-carry.mjs write --epic 12-x', `cat ${CARRIED}`, `git add ${CARRIED}`,
       `git log --oneline -- ${CARRIED}`, 'echo x >> docs/epics/12-x/_evidence/notes.md', tool('Write', 'docs/epics/12-x/_evidence/approvals-carried.md'),
     ], PASS)
+  }, 60_000)
+  it('S-H1: any text that holds approvals-carry and accept is refused (key carried), the script and pipe forms too', async () => {
+    const l = lab()
+    const ACCEPT_REFUSED = { status: 2, stderr: 'command-guard: approvals-carry.mjs accept is for the owner, typed in a terminal outside Claude; a Claude command that holds approvals-carry and accept is refused. No override passes this refusal.\n' }
+    await each(l, [
+      'node .saen/approvals-carry.mjs accept --epic 12-x', `script -qec 'node .saen/approvals-carry.mjs accept --epic 12-x' /dev/null <<< yes`,
+      'echo yes | node .saen/approvals-carry.mjs accept --epic 12-x', 'env -u CLAUDECODE node .saen/approvals-carry.mjs ACCEPT --epic 12-x',
+      `bash -c "node .saen/approvals-carry.mjs 'acc''ept' --epic 12-x"`,
+    ], ACCEPT_REFUSED)
+    await each(l, ['SAEN_GUARD_OVERRIDE="the owner said so" node .saen/approvals-carry.mjs accept --epic 12-x'], ACCEPT_REFUSED)
+  }, 60_000)
+  it('S-H1: a hand write into the accept store under the state folder\'s check-records/ is refused (the records rule)', async () => {
+    const l = lab()
+    const records = { status: 2, stderr: 'command-guard: the check records are written by the broker only\n' }
+    await each(l, [`printf '{"v":1}\\n' >> ${l.state}/check-records/approvals-carried/r.jsonl`, tool('Write', `${l.state}/check-records/approvals-carried/r.jsonl`)], records)
+  }, 60_000)
+  it('F-M8: the rule\'s own command chained with git add of its own file and git commit passes; any other part keeps the refusal', async () => {
+    const l = lab()
+    await each(l, [
+      `node .saen/approvals-carry.mjs write --epic 12-x && git add ${CARRIED} && git commit -m "carry the approvals"`,
+      `node .saen/approvals-carry.mjs write --epic 12-x && git add -- ${CARRIED}`,
+    ], PASS)
+    await each(l, [
+      `node .saen/approvals-carry.mjs write --epic 12-x && git add ${CARRIED} && echo x >> ${CARRIED}`,
+      `node .saen/approvals-carry.mjs write --epic 12-x && git add ${CARRIED} > ${CARRIED}`,
+    ], CARRIED_REFUSED)
+  }, 60_000)
+})
+
+describe('F-M8, F-L6: release-checks.mjs with git add and commit; git restore --staged', () => {
+  it('F-M8: release-checks.mjs add with a write word, chained with git add of the checklist and git commit: passes', async () => {
+    const lab = new GuardLab()
+    await each(lab, [
+      `node .saen/release-checks.mjs add --epic 12-x --what "the write path" && git add ${FILE}`,
+      `node .saen/release-checks.mjs add --epic 12-x --what "append and copy rows" --verify manual:x && git add docs/releases/checks/next/ && git commit -m "checks: add"`,
+    ], PASS)
+    await each(lab, [
+      `node .saen/release-checks.mjs add --epic 12-x --what "the write path" && git add ${FILE} src/x.mjs && echo x >> ${FILE}`,
+      `node .saen/release-checks.mjs add --epic 12-x --what x && cp /tmp/x ${FILE} && git add ${FILE}`,
+    ], REFUSED)
+  }, 60_000)
+  it('F-L6: git restore --staged of a checklist file passes; with --worktree, -W or --source it is still refused', async () => {
+    const lab = new GuardLab()
+    await each(lab, [`git restore --staged ${FILE}`, `git restore -S ${FILE}`, `git restore --staged -- ${FILE}`], PASS)
+    await each(lab, [`git restore --staged --worktree ${FILE}`, `git restore -SW ${FILE}`, `git restore --staged --source HEAD~1 ${FILE}`, `git restore ${FILE}`], REFUSED)
   }, 60_000)
 })

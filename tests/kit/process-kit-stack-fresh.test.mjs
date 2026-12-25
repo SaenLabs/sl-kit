@@ -131,11 +131,23 @@ describe('DW-1 freshOf: the command from the raw blobs of the default refs and o
     expect(await F.freshOf(stack(1), { worktree }, l.system)).toEqual({ state: 'refused', why: "commands.stackFresh differs from the default branch's" })
     expect(l.calls).toEqual([])
   })
-  it('B-1: a branch that dropped the file, or sets none: refused too', async () => {
+  it('F-M11: a branch that dropped the file, or sets no commands.stackFresh key, runs the default refs\' text (a branch adds no command)', async () => {
     const dropped = repoWith(withFresh(FRESH), { branch: 'feature', branchSettings: null })
-    expect(F.freshCommand(dropped.worktree, {})).toEqual({ state: 'refused', why: "commands.stackFresh differs from the default branch's" })
-    const unset = repoWith(withFresh(FRESH), { branch: 'feature', branchSettings: { layers: ['core'] } })
-    expect(F.freshCommand(unset.worktree, {}).state).toBe('refused')
+    expect(F.freshCommand(dropped.worktree, {})).toEqual({ text: FRESH })
+    const unset = repoWith(withFresh(FRESH), { branch: 'feature', branchSettings: { layers: ['core'], commands: { stackUp: 'up' } } })
+    const l = lab()
+    expect(await F.freshOf(stack(1, { name: 't1' }), { worktree: unset.worktree }, l.system)).toEqual({ state: 'fresh', why: 'exit 0' })
+    expect(l.calls.map((one) => one.text)).toEqual(['scripts/fresh.sh t1'])
+    const bad = repoWith(withFresh(FRESH), { branch: 'feature', branchSettings: withFresh('') })
+    expect(F.freshCommand(bad.worktree, {})).toEqual({ text: FRESH }) // an empty text is no text: as not set
+  })
+  it('S-L7: the command\'s environment has no secret names (*_TOKEN, *_KEY, *_SECRET, *PASSWORD, ANTHROPIC_*, AWS_*); others pass', async () => {
+    const { top } = repoWith(withFresh(FRESH))
+    const l = lab()
+    l.system.env = () => ({ PATH: '/usr/bin', GH_TOKEN: 't', OPENAI_API_KEY: 'k', STRIPE_SECRET: 's', DB_PASSWORD: 'p', db_password: 'p',
+      ANTHROPIC_BASE_URL: 'u', AWS_REGION: 'r', KEYBOARD: 'us', TOKEN_TTL: '5', LANG: 'C' })
+    await F.freshOf(stack(1), { worktree: top }, l.system)
+    expect(Object.keys(l.calls[0].env).filter((name) => !name.startsWith('SAEN_')).sort()).toEqual(['KEYBOARD', 'LANG', 'PATH', 'TOKEN_TTL'])
   })
   it('only committed blobs count: a work-tree edit of the setting changes nothing', async () => {
     const { worktree } = repoWith(withFresh(FRESH), { branch: 'feature' })

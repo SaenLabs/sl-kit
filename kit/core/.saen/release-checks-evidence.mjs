@@ -9,12 +9,14 @@
 // stored line (check-records.mjs recordId). It passes when `what` is pass and `clean` is true, on the start row's
 // commit, of the start row's version.
 //
-// TICK EVIDENCE (`--evidence <kind>:<value>`, given once a kind), each judged by ancestry, never by a clock: the file's
-// last commit descends from the commit that added the entry's row (or is it).
+// TICK EVIDENCE (`--evidence <kind>:<value>`, given once a kind), each judged by ancestry, never by a clock: a file's
+// last commit descends from the commit that added the entry's row (or is it); a test file is the exception (F-H7).
 //   run:<record id>                 a passing release run on the start commit; needed by every entry with a route:,
 //                                   flow:, screen: or device: item
-//   test:<path>                     a tracked test file (check-records.mjs isTestFile, with the default refs'
-//                                   checks.testFiles) that the start commit holds; evidence kind test
+//   test:<path>                     a tracked test file, not a link (check-records.mjs isTestFile, with the default
+//                                   refs' checks.testFiles) that the start commit holds, whenever it was committed (a
+//                                   test usually comes before its entry); the release run on the start commit ran it;
+//                                   evidence kind test
 //   screenshot:<path>               a tracked .png, .jpg or .webp under docs/ (at HEAD); evidence kind screenshot
 //   log-line:<record id>:<text>     a passing release run and a text of 8 to 200 characters found in its saved log
 //                                   (<state folder>/checks/<repo id>/<run>/log); evidence kind log-line
@@ -22,7 +24,8 @@
 //                                   HEAD); evidence kind live-row
 //   quote:<text>                    12 to 300 characters of an owner message (approvals-transcript.mjs ownerMessages,
 //                                   of this session's log in this repo's project folder) newer than the start row;
-//                                   needed by every entry with a manual: item, and by evidence kind manual
+//                                   needed by every entry with a manual: item, and by evidence kind manual; it holds
+//                                   the entry's id as a word (S-L4), so the owner's words name the entry they pass
 // Every tick also needs a passing release run on the start commit: the order is start, release run, tick, close.
 //
 // Exports: SYSTEM, EVIDENCE_KINDS, parseEvidence(list), releaseRuns(top, system), passingRuns(runs, start),
@@ -115,13 +118,15 @@ const gitOf = (top, system) => (...args) => {
 const safePath = (path) => path.split('/').every((part) => part !== '' && part !== '.' && part !== '..') &&
   !path.startsWith('/') && !HIDDEN.test(path)
 
-/** Why the file `path` at `commit` is no evidence for an entry added at `added`, or null. */
+/** Why the file `path` at `commit` is no evidence for an entry added at `added` (null: no ancestry asked, a test), or
+ * null. */
 function fileProblem(git, path, commit, added) {
   if (!safePath(path)) return `${safeText(path)} is not a path inside the repo`
   const listed = git('ls-tree', '-z', '--full-tree', commit, '--', path)
   const found = /^(\d{6}) blob [0-9a-f]{40,64}\t(.*)\0$/s.exec(listed.out)
   if (!listed.ok || !found || found[2] !== path) return `${safeText(path)} is not a tracked file at ${short(commit)}`
   if (found[1] === '120000') return `${safeText(path)} is a link`
+  if (added === null) return null
   const last = git('log', '-1', '--format=%H', commit, '--', path).out.trim()
   const descends = last === added || git('merge-base', '--is-ancestor', added, last).status === 0
   return COMMIT.test(last) && descends ? null
@@ -149,7 +154,7 @@ export function tickProblem({ top, entry, start, given }, system) {
   if (given.test !== undefined) {
     const patterns = readDefaultChecks(top).checks?.testFiles ?? []
     if (!isTestFile(given.test, patterns)) return `${safeText(given.test)} is not a test file`
-    const problem = fileProblem(git, given.test, start.commit, added)
+    const problem = fileProblem(git, given.test, start.commit, null)
     if (problem) return problem
   }
   if (given.screenshot !== undefined) {
@@ -174,6 +179,9 @@ export function tickProblem({ top, entry, start, given }, system) {
     if (!text.split('\n').some((line) => word.test(line) && /\bPASS\b/.test(line))) return `${safeText(path)} has no PASS line of ${row}`
   }
   if (given.quote !== undefined) {
+    if (!new RegExp(`(?:^|[^0-9A-Za-z-])${entry.id}(?:[^0-9A-Za-z-]|$)`).test(given.quote)) {
+      return `the quote does not name entry ${entry.id}: quote owner words that hold the id, e.g. "${entry.id} works"`
+    }
     const log = system.ownerLog(top, system)
     if (!log?.path) return `no session log of the owner to read (${safeText(String(log?.why ?? 'none'))})`
     const read = ownerMessages(log.path, system.transcript)
